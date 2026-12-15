@@ -111,7 +111,13 @@ nav button.apuntar .i{background:var(--verde);color:var(--bola);width:44px;heigh
 .hojaP .fila2{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
 #apTxt{width:100%;min-height:74px;font:15px/1.4 inherit;border:1px solid var(--linea);border-radius:10px;padding:9px;box-sizing:border-box;resize:vertical}
 
-.fila .cami{margin-left:5px;font-size:13px}
+.fila .cami{margin-left:5px;display:inline-flex;vertical-align:-3px}
+.cam{width:17px;height:17px;display:block}
+.leyenda{list-style:none;margin:12px 0 0;padding:12px 0 0;border-top:1px solid var(--linea);font-size:13px;color:var(--gris);display:grid;gap:7px}
+.leyenda li{display:grid;grid-template-columns:22px 1fr;gap:8px;align-items:start;line-height:1.4}
+.leyenda .ic{display:flex;justify-content:center;font-size:15px;line-height:1.25}
+.leyenda .ic .cam{width:19px;height:19px}
+.leyenda b{color:var(--tinta);font-weight:600}
 .logro{display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--linea)}
 .logro:last-child{border-bottom:0}
 .logro .ico{font-size:22px;width:32px;text-align:center}
@@ -264,7 +270,13 @@ header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px))
       <div class="card">
         <h2>🏆 Clasificación</h2>
         <div id="ranking"></div>
-        <p class="sub" style="margin:10px 0 0">🟡 camiseta amarilla: el líder · 🟢 verde: el que más mejora este mes · 📆 semanas seguidas jugando · 🌱 nuevo: en sus 5 primeros partidos sus puntos se mueven más, para que se coloque antes. Todos empiezan en 1000. Ganar a gente de arriba da más puntos y perder con los de abajo quita más. Si no juegas, no bajas.</p>
+        <ul class="leyenda">
+          <li><span class="ic"><svg class="cam" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3 3 6l2.2 4.4L7 9.6V21h10V9.6l1.8.8L21 6l-5-3c-.5 1.6-2 2.6-4 2.6S8.5 4.6 8 3z" fill="#f5c518" stroke="#8a6d00" stroke-width="1.1" stroke-linejoin="round"/></svg></span><span><b>Camiseta amarilla:</b> el líder</span></li>
+          <li><span class="ic"><svg class="cam" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3 3 6l2.2 4.4L7 9.6V21h10V9.6l1.8.8L21 6l-5-3c-.5 1.6-2 2.6-4 2.6S8.5 4.6 8 3z" fill="#2fb35a" stroke="#16653a" stroke-width="1.1" stroke-linejoin="round"/></svg></span><span><b>Camiseta verde:</b> el que más mejora este mes</span></li>
+          <li><span class="ic">📆</span><span><b>Calendario:</b> semanas seguidas jugando</span></li>
+          <li><span class="ic">🆕</span><span><b>Nuevo:</b> en sus 5 primeros partidos sus puntos se mueven más, para que se coloque antes</span></li>
+        </ul>
+        <p class="sub" style="margin:10px 0 0">Todos empiezan en 1000. Ganar a gente de arriba da más puntos y perder con los de abajo quita más. Si no juegas, no bajas.</p>
       </div>
       <div class="card">
         <h2>🎖️ Premios de este mes</h2>
@@ -755,14 +767,14 @@ function pintarRanking(){
   const S=estadisticas(ms);
   // camisetas (03-12-2026): amarilla para el líder; verde para el que más mejora este mes
   const lider=ord.find(q=>S[q]&&S[q].pj), mj=premiosDe(inicioMes(Date.now()), Date.now()+1, ['mejora']).premios[0], verdes=mj?mj.quien:[];
-  const camis=p=>(p===lider?'<span class="cami" title="Camiseta amarilla: líder">🟡</span>':'')+(verdes.includes(p)?'<span class="cami" title="Camiseta verde: el que más mejora este mes">🟢</span>':'');
+  const camis=p=>(p===lider?'<span class="cami" title="Camiseta amarilla: líder"><svg class="cam" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3 3 6l2.2 4.4L7 9.6V21h10V9.6l1.8.8L21 6l-5-3c-.5 1.6-2 2.6-4 2.6S8.5 4.6 8 3z" fill="#f5c518" stroke="#8a6d00" stroke-width="1.1" stroke-linejoin="round"/></svg></span>':'')+(verdes.includes(p)?'<span class="cami" title="Camiseta verde: el que más mejora este mes"><svg class="cam" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3 3 6l2.2 4.4L7 9.6V21h10V9.6l1.8.8L21 6l-5-3c-.5 1.6-2 2.6-4 2.6S8.5 4.6 8 3z" fill="#2fb35a" stroke="#16653a" stroke-width="1.1" stroke-linejoin="round"/></svg></span>':'');
   $('ranking').innerHTML = ord.map((p,i)=>{
     const s=S[p]; if(!s||!s.pj) return `<div class="fila ${p===E.yo?'soy':''}" data-ficha="${esc(p)}"><div class="pos">–</div>${avatar(p)}<div class="nom">${esc(nom(p))}<small>todavía sin partidos</small></div><div class="elo" style="color:var(--gris)">${R[p]??1000}</div><div class="mov"></div></div>`;
     const ia=ordAntes.indexOf(p), mov = (antes.ms.length && ia>=0) ? ia-i : 0;
     const movTxt = mov>0?`<span class="sube">▲${mov}</span>`:mov<0?`<span class="baja">▼${-mov}</span>`:`<span class="igual">=</span>`;
     const racha = s.racha>=3?`<span class="racha w">🔥 ${s.racha}</span>`:s.racha<=-3?`<span class="racha l">🥶 ${-s.racha}</span>`:'';
     const sem=semanasSeguidas(p).ahora, semTxt = sem>=2?`<span class="racha s" title="Semanas seguidas jugando">📆 ${sem} sem.</span>`:'';
-    const nuevo=(n[p]||0)<NUEVO ? ' · 🌱 nuevo' : '';
+    const nuevo=(n[p]||0)<NUEVO ? ' · 🆕 nuevo' : '';
     return `<div class="fila ${p===E.yo?'soy':''}" data-ficha="${esc(p)}"><div class="pos ${i<3?'p'+(i+1):''}">${i+1}</div>
       ${avatar(p)}<div class="nom">${esc(nom(p))}${camis(p)}${racha}${semTxt}<small>${s.pg}G · ${s.pj-s.pg-(s.pe||0)}P${s.pe?' · '+s.pe+'E':''}${nuevo}</small></div>
       <div class="elo">${R[p]}</div><div class="mov">${movTxt}</div></div>`;
@@ -2484,7 +2496,7 @@ function pintarFicha(){
   const est=(n,t)=>`<div class="stat"><b>${n}</b><span>${t}</span></div>`;
   $('fichaCont').innerHTML = `
     <div class="card"><div class="ficha-cab">${avatar(p,72)}<div style="min-width:0"><h2>${esc(nom(p))}</h2>
-      <div class="sub">${S.pj?`${pos}º de la clasificación · ${R[p]??1000} puntos`:`${R[p]??1000} puntos · todavía sin partidos`}${(n[p]||0)<NUEVO?` · 🌱 nuevo (${n[p]||0} de ${NUEVO})`:''}</div></div></div>
+      <div class="sub">${S.pj?`${pos}º de la clasificación · ${R[p]??1000} puntos`:`${R[p]??1000} puntos · todavía sin partidos`}${(n[p]||0)<NUEVO?` · 🆕 nuevo (${n[p]||0} de ${NUEVO})`:''}</div></div></div>
       ${soy?`<div class="acciones" style="margin-top:12px"><label class="btn sec peq" for="inCara" style="cursor:pointer">📸 ${CARAS[p]?'Cambiar mi foto':'Poner mi foto'}</label><button class="btn sec peq" id="btnOtroJugador" type="button">No soy ${esc(nom(p))}</button></div>
       <input type="file" id="inCara" accept="image/*" class="oculto"><p class="sub" id="caraNota" style="margin:6px 0 0"></p>`:''}</div>
     ${soy && avisosDisponibles() ? '<div class="card"><h2>🔔 Avisos en este móvil</h2><div id="avisosCont"></div></div>' : ''}
