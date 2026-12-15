@@ -423,7 +423,7 @@ table.clas td.r{text-align:right;font-variant-numeric:tabular-nums;font-weight:7
    (termina en /exec). Si está vacía, la app funciona en MODO DEMO con
    nombres inventados y todo se guarda solo en este móvil.
    ====================================================================== */
-const SCRIPT_URL = ''; // ← pega aquí entre las comillas la URL de tu Apps Script (termina en /exec)
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwuCCqHWusL0HmPOllJLKuddPQP781jQwSrMzs7euls_l0jpb2yEv4vMs8X3mReTEPbOg/exec'; // ← pega aquí entre las comillas la URL de tu Apps Script (termina en /exec)
 
 const DEMO = !SCRIPT_URL;
 const CLAVE = DEMO ? 'padel-demo-v2' : 'padel-liga-v1';
@@ -496,7 +496,7 @@ async function api(cuerpo, intento=0){
 }
 function aplicar(j){
   E.partidos=j.partidos||[]; E.jugadores=j.jugadores||[]; E.cfg=j.cfg||{}; E.proximos=(j.proximos||[]).map(p=>Object.assign({},p,{sitio:String(p.sitio||'').trim(), titulo:String(p.titulo||'').trim()}));
-  E.porra=j.porra||[]; E.proxJugados=j.proxJugados||{}; E.torneos=j.torneos||[]; E.admins=j.admins||[]; E.sitios=j.sitios||[]; E.sugN=+j.sugerenciasN||0; E.avisosPiloto=j.avisosPiloto; E.vivos=j.vivos||[]; E.actualizado=Date.now();
+  E.porra=j.porra||[]; E.proxJugados=j.proxJugados||{}; E.torneos=j.torneos||[]; E.admins=j.admins||[]; E.sitios=j.sitios||[]; E.sugN=+j.sugerenciasN||0; E.avisosPiloto=j.avisosPiloto; E.fbWeb=j.fbWeb||null; E.vivos=j.vivos||[]; E.actualizado=Date.now();
   ponerJugadores(E.jugadores); ponerCfg(E.cfg); guardar(); pintarSugBtn();
 }
 let cargando=false;
@@ -2504,11 +2504,11 @@ function pintarFicha(){
    Firebase Cloud Messaging (proyecto de Firebase de la liga). El SDK se carga solo para quien los activa. La configuración y la
    clave de avisos web son públicas por diseño: lo que manda los avisos es la hoja, con la cuenta de quien administra la liga.
    En iPhone solo funcionan con la app en la pantalla de inicio (iOS 16.4 o más). */
-const FB_V='13.4.0', FB_VAPID=''; // clave de avisos web de TU proyecto de Firebase (opcional)
-const FB_CFG={apiKey:'', authDomain:'', projectId:'',
-  storageBucket:'', messagingSenderId:'', appId:''}; // configuración web de TU proyecto de Firebase (opcional)
+const FB_V='13.4.0';
+// La configuración de Firebase la da la hoja (Apps Script › Propiedades del script: FB_WEB y FB_VAPID); aquí no va ninguna clave.
+const fbWeb=()=>(E.fbWeb&&E.fbWeb.cfg&&E.fbWeb.vapid)?E.fbWeb:null;
 const AVISOS_TXT={completo:'🎾 Se completa un partido tuyo', hueco:'🙋 Hay un hueco en un partido', reto:'⚔️ Te retan o contestan tu reto', duda:'🤔 Ponen en duda o cambian un resultado tuyo'};
-const avisosDisponibles=()=>!DEMO && !!E.yo && Array.isArray(E.avisosPiloto) && (!E.avisosPiloto.length || E.avisosPiloto.includes(E.yo));
+const avisosDisponibles=()=>!DEMO && !!E.yo && !!fbWeb() && Array.isArray(E.avisosPiloto) && (!E.avisosPiloto.length || E.avisosPiloto.includes(E.yo));
 const esIOS=()=>/iPhone|iPad|iPod/.test(navigator.userAgent||'') || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
 const enInicio=()=>(typeof matchMedia==='function' && matchMedia('(display-mode: standalone)').matches) || navigator.standalone===true;
 const avisosActivos=()=>!!(E.avisos && E.avisos.token && E.avisos.jugador===E.yo && typeof Notification!=='undefined' && Notification.permission==='granted');
@@ -2518,15 +2518,15 @@ async function fbMensajeria(){
   const app=await import(`https://www.gstatic.com/firebasejs/${FB_V}/firebase-app.js`);
   const lib=await import(`https://www.gstatic.com/firebasejs/${FB_V}/firebase-messaging.js`);
   if(!(await lib.isSupported())) throw new Error('este navegador no admite avisos');
-  const m=lib.getMessaging(app.initializeApp(FB_CFG));
+  const m=lib.getMessaging(app.initializeApp(fbWeb().cfg));
   // con la app abierta el aviso no salta: se enseña abajo y se refrescan los datos
   lib.onMessage(m, p=>{ const n=(p&&p.notification)||{}; toast((n.title?n.title+' · ':'')+(n.body||'')); sincronizar(); });
   return fbM={m,lib};
 }
 async function tokenAvisos(){
-  const reg=await navigator.serviceWorker.register('firebase-messaging-sw.js',{scope:'./'});
+  const reg=await navigator.serviceWorker.register('firebase-messaging-sw.js?cfg='+encodeURIComponent(JSON.stringify(fbWeb().cfg)),{scope:'./'});
   const {m,lib}=await fbMensajeria();
-  return lib.getToken(m,{vapidKey:FB_VAPID, serviceWorkerRegistration:reg});
+  return lib.getToken(m,{vapidKey:fbWeb().vapid, serviceWorkerRegistration:reg});
 }
 function nombreMovil(){ const u=navigator.userAgent||''; return (esIOS()?'iPhone':/Android/.test(u)?'Android':/Mac/.test(u)?'Mac':/Windows/.test(u)?'Windows':'otro')+(enInicio()?' · app':' · navegador'); }
 const notaAvisos=t=>{ const n=$('avisosNota'); if(n) n.textContent=t; };
