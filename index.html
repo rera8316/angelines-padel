@@ -520,7 +520,7 @@ async function api(cuerpo, intento=0){
   return j;
 }
 function aplicar(j){
-  E.partidos=j.partidos||[]; E.jugadores=j.jugadores||[]; E.cfg=j.cfg||{}; E.proximos=(j.proximos||[]).map(p=>Object.assign({},p,{sitio:String(p.sitio||'').trim(), titulo:String(p.titulo||'').trim()}));
+  E.partidos=j.partidos||[]; E.jugadores=(j.jugadores||[]).slice().sort((x,y)=>String(x.n).localeCompare(String(y.n),'es',{sensitivity:'base'})); E.cfg=j.cfg||{}; E.proximos=(j.proximos||[]).map(p=>Object.assign({},p,{sitio:String(p.sitio||'').trim(), titulo:String(p.titulo||'').trim()}));
   E.porra=j.porra||[]; E.proxJugados=j.proxJugados||{}; E.torneos=j.torneos||[]; E.admins=j.admins||[]; E.sitios=j.sitios||[]; E.sugN=+j.sugerenciasN||0; E.avisosPiloto=j.avisosPiloto; E.fbWeb=j.fbWeb||null; E.vivos=j.vivos||[]; E.actualizado=Date.now();
   ponerJugadores(E.jugadores); ponerCfg(E.cfg); guardar(); pintarSugBtn();
 }
