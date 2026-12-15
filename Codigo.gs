@@ -1,0 +1,775 @@
+/* =====================================================================
+   LIGA PÁDEL G24 — servidor (Google Apps Script + Google Sheets + Drive)
+
+   PRIMERA VEZ:
+     1. Elige la función «configurar» arriba y pulsa ▶ Ejecutar. Acepta los permisos.
+        Crea las pestañas, los jugadores y el código del grupo (lo verás en la pestaña Config).
+     2. Implementar › Nueva implementación › Aplicación web
+          Ejecutar como: Yo   ·   Quién tiene acceso: Cualquier usuario
+        Copia la URL que termina en /exec y pégala en SCRIPT_URL del index.html.
+
+   CADA VEZ QUE CAMBIES ESTE CÓDIGO:
+     Implementar › Gestionar implementaciones › ✏️ › Versión: Nueva versión › Implementar
+     (así la URL no cambia).
+
+   La hoja se puede tocar a mano: nombres, activo, admin, temporada, sitios…
+   Para borrar el PIN de alguien (si se le olvida), vacía su celda en la columna «pin».
+   ===================================================================== */
+
+const LIGA_INICIAL = 'LIGA PÁDEL G24';
+const JUGADORES_INICIALES = ['Rafa', 'Antonio', 'Camilo', 'Martín', 'Alex'];
+const ADMINS_INICIALES = ['Rafa'];
+const PLAZO_RECLAMAR = 24 * 3600 * 1000;
+const TROZO = 40000; // las celdas admiten 50.000 letras: el JSON largo se parte en varias
+
+/* ============ PREPARAR LA HOJA (se ejecuta una vez a mano) ============ */
+const PESTANAS = {
+  Config:      ['clave', 'valor'],
+  Jugadores:   ['id', 'nombre', 'activo', 'admin', 'pin'],
+  Partidos:    ['id', 'fecha', 'pareja 1', 'pareja 2', 'resultado', 'estado', 'datos'],
+  Proximos:    ['id', 'cuando', 'tipo', 'estado', 'datos'],
+  Porra:       ['proximo', 'quien', 'gana'],
+  Torneos:     ['id', 'fecha', 'tipo', 'datos'],
+  Vivos:       ['ver', 'idTorneo', 'estado', 'por', 'actualizado', 'datos'],
+  Fotos:       ['tipo', 'clave', 'fid', 'fecha', 'por'],
+  Sugerencias: ['fecha', 'quien', 'nombre', 'texto'],
+  Avisos:      ['jugador', 'token', 'prefs', 'disp', 'fecha']
+};
+
+function configurar() {
+  const ss = SpreadsheetApp.getActive();
+  Object.keys(PESTANAS).forEach(n => {
+    let sh = ss.getSheetByName(n);
+    if (!sh) sh = ss.insertSheet(n);
+    if (sh.getLastRow() === 0) {
+      sh.getRange(1, 1, 1, PESTANAS[n].length).setValues([PESTANAS[n]]).setFontWeight('bold');
+      sh.setFrozenRows(1);
+    }
+    sh.getRange('A:Z').setNumberFormat('@'); // texto: que Sheets no convierta fechas ni números
+  });
+  const h1 = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
+  if (h1 && h1.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(h1);
+
+  const cfg = leerConfig_();
+  const hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const pon = (k, v) => { if (cfg[k] == null || cfg[k] === '') ponerConfig_(k, v); };
+  pon('liga', LIGA_INICIAL);
+  pon('temporada', 'Temporada de invierno');
+  pon('inicio', hoy);
+  pon('fin', '2027-06-30');
+  pon('codigo', String(Math.floor(1000 + Math.random() * 9000)));
+  pon('sitios', '');
+  pon('url', '');
+  if (!cfg.carpetaFotos) ponerConfig_('carpetaFotos', DriveApp.createFolder(LIGA_INICIAL + ' · fotos').getId());
+
+  const js = leerJugadores_();
+  if (!js.length) {
+    const filas = JUGADORES_INICIALES.map((n, i) => ['p' + (i + 1), n, 'SÍ', ADMINS_INICIALES.includes(n) ? 'SÍ' : 'NO', '']);
+    hoja_('Jugadores').getRange(2, 1, filas.length, 5).setValues(filas);
+  }
+  const c = leerConfig_();
+  Logger.log('Listo. Código del grupo: ' + c.codigo + '. Ahora: Implementar › Nueva implementación › Aplicación web.');
+}
+
+/* ============ ENTRADA ============ */
+function doGet() {
+  return salida_({ ok: true, liga: leerConfig_().liga || LIGA_INICIAL, info: 'Servidor de la liga funcionando. La app habla con él por POST.' });
+}
+
+function doPost(e) {
+  let q = {};
+  try { q = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
+  catch (err) { return salida_({ ok: false, error: 'Petición rara' }); }
+  try { return salida_(atender_(q)); }
+  catch (err) {
+    const msg = String((err && err.message) || err);
+    if (!/^(codigo|pin|yaTiene|sinPin)$/.test(msg)) console.error(q.accion, msg, err && err.stack);
+    return salida_({ ok: false, error: msg });
+  }
+}
+function salida_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+const SOLO_LEER = ['leer', 'portada', 'fotos', 'fotoPartido'];
+const SIN_CODIGO = ['verTorneo'];
+
+function atender_(q) {
+  const acc = String(q.accion || '');
+  if (SIN_CODIGO.includes(acc)) return verTorneo_(q);
+  const cfg = leerConfig_();
+  if (!q.codigo || String(q.codigo).trim() !== String(cfg.codigo).trim()) throw new Error('codigo');
+
+  if (acc === 'leer') return estado_();
+  if (acc === 'portada') return portada_(q);
+  if (acc === 'fotos') return fotos_(q);
+  if (acc === 'fotoPartido') return fotoPartido_(q);
+  if (acc === 'pin') return conCandado_(() => pin_(q));
+
+  const f = ACCIONES[acc];
+  if (!f) throw new Error('No conozco la acción «' + acc + '»');
+  return conCandado_(() => {
+    const yo = comprobarPin_(q);
+    const r = f(q, yo);
+    return r && r.soloEsto ? Object.assign({ ok: true }, r.soloEsto) : estado_();
+  });
+}
+
+function conCandado_(fn) {
+  const l = LockService.getScriptLock();
+  if (!l.tryLock(20000)) throw new Error('Hay mucha gente guardando a la vez. Prueba otra vez');
+  try { return fn(); } finally { l.releaseLock(); }
+}
+
+/* ============ PIN ============ */
+const hash_ = s => Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'g24|' + s, Utilities.Charset.UTF_8));
+
+function pin_(q) {
+  const js = leerJugadores_(), j = js.find(x => x.id === q.por);
+  if (!j) throw new Error('No existe ese jugador');
+  const p = String(q.pin || '');
+  if (!/^\d{4}$/.test(p)) throw new Error('Son 4 cifras');
+  const cache = CacheService.getScriptCache(), k = 'fallos-' + j.id, fallos = +(cache.get(k) || 0);
+  if (fallos >= 6) throw new Error('Demasiados intentos. Espera 10 minutos');
+  if (q.crear) {
+    if (j.pinHash) throw new Error('yaTiene');
+    hoja_('Jugadores').getRange(j.fila, 5).setValue(hash_(j.id + '|' + p));
+    delete MEMO_.js;
+    return estado_();
+  }
+  if (!j.pinHash) throw new Error('sinPin');
+  if (j.pinHash !== hash_(j.id + '|' + p)) { cache.put(k, String(fallos + 1), 600); throw new Error('Ese PIN no es'); }
+  cache.remove(k);
+  return estado_();
+}
+/** Para guardar algo hace falta ser alguien de la lista y poner su PIN. */
+function comprobarPin_(q) {
+  const j = leerJugadores_().find(x => x.id === q.por);
+  if (!j) throw new Error('Primero elige quién eres');
+  if (!j.pinHash || !q.pin || j.pinHash !== hash_(j.id + '|' + q.pin)) throw new Error('pin');
+  return j;
+}
+
+/* ============ LEER TODO ============ */
+function estado_() {
+  const cfg = leerConfig_(), js = leerJugadores_();
+  const proxTodos = leerTabla_('Proximos', 4);
+  const proximos = [], proxJugados = {};
+  proxTodos.forEach(p => {
+    if (p.estado === 'jugado') { if (p.partido) proxJugados[p.id] = p.partido; }
+    else if (p.estado !== 'borrado') proximos.push(p);
+  });
+  const vivos = leerVivos_().filter(v => v.estado === 'abierto').map(v => ({
+    ver: v.ver, id: v.idTorneo, estado: v.estado, por: v.por, actualizado: v.actualizado,
+    nombre: (v.datos && v.datos.T && v.datos.T.nombre) || ''
+  }));
+  const fcm = configFcm_();
+  return {
+    ok: true,
+    cfg: { liga: cfg.liga || LIGA_INICIAL, temporada: cfg.temporada || 'Temporada', inicio: cfg.inicio, fin: cfg.fin },
+    jugadores: js.map(j => ({ id: j.id, n: j.n, activo: j.activo, pin: !!j.pinHash })),
+    admins: js.filter(j => j.admin).map(j => j.id),
+    partidos: leerTabla_('Partidos', 6),
+    proximos: proximos,
+    proxJugados: proxJugados,
+    porra: leerPorra_(),
+    torneos: leerTabla_('Torneos', 3),
+    sitios: String(cfg.sitios || '').split(/[,;\n]/).map(s => s.trim()).filter(Boolean),
+    sugerenciasN: Math.max(0, hoja_('Sugerencias').getLastRow() - 1),
+    vivos: vivos,
+    avisosPiloto: fcm ? [] : undefined // sin Firebase configurado, la app no enseña los avisos
+  };
+}
+
+/* ============ ACCIONES ============ */
+const ACCIONES = {
+  apuntar: apuntar_,
+  confirmar: confirmar_,
+  rechazar: rechazar_,
+  corregir: corregir_,
+  aceptarCorreccion: aceptarCorreccion_,
+  decidir: decidir_,
+  recuperar: recuperar_,
+  cambiarResultado: cambiarResultado_,
+  cronica: cronica_,
+  crearProximo: crearProximo_,
+  editarProximo: editarProximo_,
+  borrarProximo: borrarProximo_,
+  apuntarseProximo: apuntarseProximo_,
+  salirseProximo: salirseProximo_,
+  parejasProximo: parejasProximo_,
+  responderReto: responderReto_,
+  apostar: apostar_,
+  nuevoJugador: nuevoJugador_,
+  americano: americano_,
+  torneo: torneo_,
+  guardarTorneoVivo: guardarTorneoVivo_,
+  subirPortada: subirPortada_,
+  subirFotoJugador: subirFotoJugador_,
+  sugerencia: sugerencia_,
+  verSugerencias: verSugerencias_,
+  avisosAlta: avisosAlta_,
+  avisosBaja: avisosBaja_,
+  avisosPrueba: avisosPrueba_
+};
+
+const ahora_ = () => new Date().toISOString();
+const ms_ = iso => new Date(iso).getTime();
+const marcador_ = m => m.pts ? m.pts[0] + '-' + m.pts[1] + ' pts' : (m.sets || []).map(s => s[0] + '-' + s[1]).join(' ');
+const cuatro_ = m => m.a.concat(m.b);
+const mismaParejaEn_ = (m, x, y) => (m.a.includes(x) && m.a.includes(y)) || (m.b.includes(x) && m.b.includes(y));
+const nombre_ = id => { const j = leerJugadores_().find(x => x.id === id); return j ? j.n : id; };
+const lista_ = ids => { const n = ids.map(nombre_); return n.length < 2 ? (n[0] || '') : n.slice(0, -1).join(', ') + ' y ' + n[n.length - 1]; };
+
+function idsValidos_(ids, n) {
+  const js = leerJugadores_().map(j => j.id);
+  if (!Array.isArray(ids) || ids.length !== n || new Set(ids).size !== n || ids.some(x => !js.includes(x))) throw new Error('Jugadores no válidos');
+  return ids.slice();
+}
+function setsValidos_(s) {
+  if (!Array.isArray(s) || !s.length || s.length > 3) throw new Error('Marcador no válido');
+  return s.map(x => {
+    if (!Array.isArray(x) || x.length !== 2) throw new Error('Marcador no válido');
+    return x.map(v => { v = Math.round(+v); if (!(v >= 0 && v <= 7)) throw new Error('Marcador no válido'); return v; });
+  });
+}
+
+/* ---- partidos ---- */
+function buscarPartido_(id) {
+  const ps = leerTabla_('Partidos', 6), m = ps.find(x => x.id === id);
+  if (!m) throw new Error('Ese partido ya no está');
+  return { ps: ps, m: m };
+}
+function guardarPartidos_(ps) {
+  escribirTabla_('Partidos', ps, m => [m.id, m.fecha, lista_(m.a), lista_(m.b), marcador_(m) + (m.inacabado ? ' (sin terminar)' : ''),
+    m.estado + (m.disputa ? ' · en duda' : '') + (m.amistoso ? ' · amistoso' : '')]);
+}
+function puedeResolver_(m, q) {
+  const c = cuatro_(m);
+  if (!c.includes(q) || q === m.por) return false;
+  if (!c.includes(m.por)) return true;
+  return !(m.a.includes(m.por) ? m.a : m.b).includes(q);
+}
+
+function apuntar_(q, yo) {
+  const a = idsValidos_(q.a, 2), b = idsValidos_(q.b, 2);
+  if (a.some(x => b.includes(x))) throw new Error('Alguien está en las dos parejas');
+  const sets = setsValidos_(q.sets), t = ahora_();
+  const m = { id: 'm' + Date.now(), fecha: t, creado: t, a: a, b: b, sets: sets, estado: 'ok', por: yo.id, origen: 'partido', confirmado_por: '' };
+  if (q.inacabado) m.inacabado = true;
+  if (q.amistoso) m.amistoso = true;
+  const ps = leerTabla_('Partidos', 6); ps.push(m); guardarPartidos_(ps);
+  if (q.proximo) {
+    const pr = leerTabla_('Proximos', 4), p = pr.find(x => x.id === q.proximo);
+    if (p) { p.estado = 'jugado'; p.partido = m.id; guardarProximos_(pr); }
+  }
+  const otros = cuatro_(m).filter(x => x !== yo.id);
+  avisar_(otros, 'duda', '🎾 Resultado apuntado', yo.n + ' ha apuntado ' + lista_(a) + ' contra ' + lista_(b) + ': ' + marcador_(m) + '. Tenéis 24 h para decir si no fue así.');
+}
+
+function confirmar_(q, yo) {
+  const { ps, m } = buscarPartido_(q.id);
+  const retiraQueja = m.disputa && mismaParejaEn_(m, m.disputa.por, yo.id);
+  if (!puedeResolver_(m, yo.id) && !retiraQueja && !yo.admin) throw new Error('Esto lo confirma alguien de la otra pareja');
+  m.estado = 'ok'; m.confirmado_por = yo.id;
+  if (m.disputa) { m.movimiento = { que: 'sinQueja', por: yo.id, de: m.disputa.por, cuando: ahora_() }; delete m.disputa; }
+  guardarPartidos_(ps);
+}
+function rechazar_(q, yo) {
+  const { ps, m } = buscarPartido_(q.id);
+  if (m.por !== yo.id && !yo.admin) throw new Error('Solo lo puede retirar quien lo apuntó');
+  m.estado = 'rechazado'; m.confirmado_por = yo.id; delete m.disputa;
+  m.movimiento = { que: 'retirado', por: yo.id, cuando: ahora_() };
+  guardarPartidos_(ps);
+}
+function corregir_(q, yo) {
+  const { ps, m } = buscarPartido_(q.id);
+  if (!puedeResolver_(m, yo.id)) throw new Error('Esto lo dice alguien de la otra pareja');
+  const motivo = String(q.motivo || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+  const d = { por: yo.id, cuando: ahora_() };
+  if (q.sets) { d.sets = setsValidos_(q.sets).map(s => s[0] + '-' + s[1]).join(' '); if (q.inacabado) d.inacabado = true; d.motivo = motivo; }
+  else { if (!motivo) throw new Error('Cuenta qué pasó'); d.motivo = motivo || 'No fue así'; }
+  m.disputa = d;
+  guardarPartidos_(ps);
+  avisar_(cuatro_(m).filter(x => x !== yo.id), 'duda', '🤔 Partido en duda', yo.n + ' dice que ' + (d.sets ? 'fue ' + d.sets : 'no fue así') + ': ' + lista_(m.a) + ' contra ' + lista_(m.b) + '.');
+}
+function aplicarCorreccion_(m, yo, mov) {
+  const d = m.disputa;
+  if (d.sets) {
+    mov.antes = marcador_(m) + (m.inacabado ? ' (sin terminar)' : '');
+    m.sets = d.sets.split(' ').map(x => x.split('-').map(Number));
+    if (d.inacabado) m.inacabado = true; else delete m.inacabado;
+    m.estado = 'ok';
+  } else m.estado = 'rechazado';
+  m.confirmado_por = yo.id;
+  m.movimiento = Object.assign({ por: yo.id, de: d.por, cuando: ahora_() }, d.motivo ? { motivo: d.motivo } : {}, mov);
+  delete m.disputa;
+}
+function aceptarCorreccion_(q, yo) {
+  const { ps, m } = buscarPartido_(q.id);
+  if (!m.disputa) throw new Error('Ese partido ya no está en duda');
+  if (!cuatro_(m).includes(yo.id) || mismaParejaEn_(m, m.disputa.por, yo.id)) throw new Error('Lo acepta la otra pareja');
+  aplicarCorreccion_(m, yo, { que: m.disputa.sets ? 'corregido' : 'quitado' });
+  guardarPartidos_(ps);
+}
+function decidir_(q, yo) {
+  if (!yo.admin) throw new Error('Esto lo decide el administrador');
+  const { ps, m } = buscarPartido_(q.id);
+  if (!m.disputa) throw new Error('Ese partido ya no está en duda');
+  const vale = q.vale, mov = { que: 'decidido', vale: vale };
+  if (vale === 'correccion') aplicarCorreccion_(m, yo, mov);
+  else if (vale === 'original' || vale === 'quitar') {
+    m.estado = vale === 'quitar' ? 'rechazado' : 'ok'; m.confirmado_por = yo.id;
+    m.movimiento = Object.assign({ por: yo.id, de: m.disputa.por, cuando: ahora_() }, mov); delete m.disputa;
+  } else throw new Error('Opción no válida');
+  guardarPartidos_(ps);
+}
+function recuperar_(q, yo) {
+  if (!yo.admin) throw new Error('Esto lo hace el administrador');
+  const { ps, m } = buscarPartido_(q.id);
+  m.estado = 'ok'; m.confirmado_por = yo.id; delete m.disputa;
+  m.movimiento = { que: 'recuperado', por: yo.id, cuando: ahora_() };
+  guardarPartidos_(ps);
+}
+function cambiarResultado_(q, yo) {
+  const { ps, m } = buscarPartido_(q.id);
+  if (m.por !== yo.id) throw new Error('Solo lo cambia quien lo apuntó');
+  if ((m.origen || 'partido') !== 'partido' || m.pts || m.disputa || m.estado === 'rechazado') throw new Error('Este partido ya no se puede cambiar');
+  if (Date.now() - ms_(m.creado || m.fecha) > PLAZO_RECLAMAR) throw new Error('Han pasado las 24 h');
+  const antes = marcador_(m) + (m.inacabado ? ' (sin terminar)' : '');
+  m.sets = setsValidos_(q.sets);
+  if (q.inacabado) m.inacabado = true; else delete m.inacabado;
+  m.confirmado_por = '';
+  m.movimiento = { que: 'cambiado', por: yo.id, antes: antes, cuando: ahora_() };
+  guardarPartidos_(ps);
+  avisar_(cuatro_(m).filter(x => x !== yo.id), 'duda', '✏️ Resultado cambiado', yo.n + ' ha cambiado el resultado: ahora ' + marcador_(m) + ' (antes ' + antes + ').');
+}
+function cronica_(q, yo) {
+  const { ps, m } = buscarPartido_(q.id);
+  if (m.estado === 'rechazado') throw new Error('Ese partido está quitado');
+  if ((m.cronica || m.foto) && !cuatro_(m).includes(yo.id) && m.cronica_por !== yo.id) throw new Error('La crónica la cambian los cuatro o quien la escribió');
+  const texto = String(q.texto || '').trim();
+  if (texto.length > 280) throw new Error('Como mucho 280 letras');
+  if (texto) { m.cronica = texto; m.cronica_por = yo.id; } else delete m.cronica;
+  if (q.imagen) {
+    const viejo = m.foto;
+    m.foto = guardarImagen_(q.imagen, 'partido-' + m.id);
+    if (!m.cronica) m.cronica_por = yo.id;
+    if (viejo) borrarArchivo_(viejo);
+  } else if (q.quitarFoto && m.foto) { borrarArchivo_(m.foto); delete m.foto; }
+  if (!m.cronica && !m.foto) delete m.cronica_por;
+  guardarPartidos_(ps);
+}
+
+/* ---- próximos partidos, retos, quedadas y torneos convocados ---- */
+function guardarProximos_(pr) {
+  escribirTabla_('Proximos', pr, p => [p.id, p.cuando, p.tipo, p.estado || 'abierto']);
+}
+function buscarProx_(id) {
+  const pr = leerTabla_('Proximos', 4), p = pr.find(x => x.id === id && x.estado !== 'jugado' && x.estado !== 'borrado');
+  if (!p) throw new Error('Esa convocatoria ya no está');
+  return { pr: pr, p: p };
+}
+const cuandoValido_ = c => { if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(String(c || ''))) throw new Error('Pon el día y la hora'); return String(c); };
+const textoCorto_ = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+const yaEmpezo_ = p => new Date(p.cuando).getTime() < Date.now();
+function quitarPorraDe_(id) { escribirPorra_(leerPorra_().filter(x => x.prox !== id)); }
+
+function crearProximo_(q, yo) {
+  const tipo = ['partido', 'reto', 'quedada', 'torneo'].includes(q.tipo) ? q.tipo : 'partido';
+  const js = leerJugadores_().map(j => j.id);
+  const jug = (Array.isArray(q.jugadores) ? q.jugadores : []).filter((x, i, l) => js.includes(x) && l.indexOf(x) === i);
+  if (tipo !== 'quedada' && jug.length > 4) throw new Error('Como mucho cuatro');
+  if (tipo === 'reto' && jug.length !== 4) throw new Error('Para retar hacen falta cuatro');
+  if (!jug.length && tipo !== 'torneo') throw new Error('Elige al menos a uno');
+  const titulo = textoCorto_(q.titulo, 40);
+  if ((tipo === 'quedada' || tipo === 'torneo') && titulo.length < 2) throw new Error('Ponle nombre');
+  const conPar = tipo === 'partido' && jug.length === 4 && !!q.conParejas;
+  const p = {
+    id: 'x' + Date.now(), tipo: tipo, titulo: titulo, cuando: cuandoValido_(q.cuando), sitio: textoCorto_(q.sitio, 40),
+    jugadores: jug, por: yo.id, estado: 'abierto',
+    parejas: tipo === 'reto' || conPar ? [jug.slice(0, 2), jug.slice(2, 4)] : null,
+    reto: tipo === 'reto' ? 'pendiente' : '',
+    plazas: tipo === 'torneo' ? Math.max(3, Math.min(24, +q.plazas || 8)) : undefined,
+    parTo: tipo === 'torneo' && jug.length === 2 ? [jug.slice()] : []
+  };
+  const pr = leerTabla_('Proximos', 4); pr.push(p); guardarProximos_(pr);
+  recordarSitio_(p.sitio);
+  if (tipo === 'reto') avisar_(p.parejas[1], 'reto', '⚔️ Os retan', lista_(p.parejas[0]) + ' os retan: ' + fechaTxt_(p.cuando) + '. Contestad en la app.');
+  else if (tipo === 'partido' && jug.length === 4) avisar_(jug.filter(x => x !== yo.id), 'completo', '🎾 Partido completo', fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + ': ' + lista_(jug) + '.');
+  else if (tipo === 'partido') avisar_(js.filter(x => !jug.includes(x)), 'hueco', '🙋 Hay hueco', fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + ': ' + (jug.length === 3 ? 'falta uno' : 'faltan ' + (4 - jug.length)) + '.');
+}
+function editarProximo_(q, yo) {
+  const { pr, p } = buscarProx_(q.id);
+  if (p.por !== yo.id && !yo.admin) throw new Error('Lo cambia quien lo organizó');
+  const c = cuandoValido_(q.cuando);
+  if (new Date(c).getTime() < Date.now()) throw new Error('Esa hora ya ha pasado');
+  p.cuando = c; p.sitio = textoCorto_(q.sitio, 40);
+  guardarProximos_(pr); recordarSitio_(p.sitio);
+  avisar_(p.jugadores.filter(x => x !== yo.id), 'completo', '✏️ Cambio de convocatoria', (p.titulo || 'El partido') + ': ahora ' + fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + '.');
+}
+function borrarProximo_(q, yo) {
+  const { pr, p } = buscarProx_(q.id);
+  if (p.por !== yo.id && !yo.admin) throw new Error('Lo borra quien lo organizó');
+  p.estado = 'borrado'; guardarProximos_(pr); quitarPorraDe_(p.id);
+}
+function apuntarseProximo_(q, yo) {
+  const { pr, p } = buscarProx_(q.id);
+  if (yaEmpezo_(p)) throw new Error('Ya ha empezado');
+  if (p.tipo === 'reto') throw new Error('En un reto no se apunta nadie más');
+  const lleno = p.tipo === 'partido' && p.jugadores.length >= 4;
+  if (q.con) {
+    if (p.tipo !== 'torneo') throw new Error('Solo en torneos');
+    idsValidos_([q.con], 1);
+    if (q.con === yo.id) throw new Error('Elige a otro');
+    if ((p.parTo || []).some(par => par.includes(yo.id) || par.includes(q.con))) throw new Error('Alguno ya tiene pareja en ese torneo');
+    if (!p.jugadores.includes(yo.id)) p.jugadores.push(yo.id);
+    if (!p.jugadores.includes(q.con)) p.jugadores.splice(p.jugadores.indexOf(yo.id) + 1, 0, q.con);
+    p.parTo = (p.parTo || []).concat([[yo.id, q.con]]);
+  } else {
+    if (p.jugadores.includes(yo.id)) return;
+    if (lleno) throw new Error('Ya están los cuatro');
+    p.jugadores.push(yo.id);
+  }
+  guardarProximos_(pr);
+  if (p.tipo === 'partido' && p.jugadores.length === 4) avisar_(p.jugadores.filter(x => x !== yo.id), 'completo', '🎾 Partido completo', fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + ': ' + lista_(p.jugadores) + '.');
+}
+function salirseProximo_(q, yo) {
+  const { pr, p } = buscarProx_(q.id);
+  const estaba = p.jugadores.length;
+  p.jugadores = p.jugadores.filter(x => x !== yo.id);
+  if (p.parTo) p.parTo = p.parTo.filter(par => !par.includes(yo.id));
+  if (p.parejas && p.tipo !== 'reto') { p.parejas = null; quitarPorraDe_(p.id); }
+  guardarProximos_(pr);
+  if (p.tipo === 'partido' && estaba === 4 && p.jugadores.length === 3) {
+    const fuera = leerJugadores_().filter(j => j.activo && !p.jugadores.includes(j.id)).map(j => j.id);
+    avisar_(fuera, 'hueco', '🙋 Hay un hueco', yo.n + ' se ha salido del partido del ' + fechaTxt_(p.cuando) + '. ¿Te apuntas?');
+  }
+}
+function parejasProximo_(q, yo) {
+  const { pr, p } = buscarProx_(q.id);
+  if (p.jugadores.length !== 4) throw new Error('Hacen falta los cuatro');
+  if (!p.jugadores.includes(yo.id) && p.por !== yo.id && !yo.admin) throw new Error('Las ponen los cuatro o quien lo organizó');
+  const a = idsValidos_(q.a, 2), b = idsValidos_(q.b, 2), todos = a.concat(b);
+  if (todos.some(x => !p.jugadores.includes(x)) || new Set(todos).size !== 4) throw new Error('Esas parejas no son de este partido');
+  p.parejas = [a, b]; guardarProximos_(pr); quitarPorraDe_(p.id);
+}
+function responderReto_(q, yo) {
+  const { pr, p } = buscarProx_(q.id);
+  if (p.tipo !== 'reto' || !p.parejas || !p.parejas[1].includes(yo.id)) throw new Error('Esto lo contestan los retados');
+  if (q.acepta) p.reto = 'aceptado'; else p.estado = 'borrado';
+  guardarProximos_(pr);
+  avisar_(p.parejas[0], 'reto', q.acepta ? '🔥 Reto aceptado' : 'Reto rechazado', lista_(p.parejas[1]) + (q.acepta ? ' aceptan el reto del ' : ' no aceptan el reto del ') + fechaTxt_(p.cuando) + '.');
+}
+function apostar_(q, yo) {
+  const { p } = buscarProx_(q.id);
+  if (!p.parejas) throw new Error('Todavía no hay parejas');
+  if (p.tipo === 'reto' && p.reto !== 'aceptado') throw new Error('El reto aún no está aceptado');
+  if (yaEmpezo_(p)) throw new Error('La porra ya está cerrada');
+  const gana = p.parejas[q.gana === 'b' ? 1 : 0].slice();
+  const l = leerPorra_().filter(x => !(x.prox === p.id && x.quien === yo.id));
+  l.push({ prox: p.id, quien: yo.id, gana: gana });
+  escribirPorra_(l);
+}
+
+/* ---- jugadores ---- */
+function nuevoJugador_(q, yo) {
+  const n = String(q.nombre || '').trim().replace(/\s+/g, ' ');
+  if (n.length < 2 || n.length > 20 || /[<>"&]/.test(n)) throw new Error('Pon un nombre de 2 a 20 letras');
+  const js = leerJugadores_();
+  if (js.some(j => j.n.toLowerCase() === n.toLowerCase())) throw new Error('Ya hay alguien con ese nombre');
+  const max = Math.max(0, ...js.map(j => parseInt(String(j.id).replace(/\D/g, ''), 10) || 0));
+  hoja_('Jugadores').appendRow(['p' + (max + 1), n, 'SÍ', 'NO', '']);
+  delete MEMO_.js;
+}
+
+/* ---- americanos y torneos del día ---- */
+function americano_(q, yo) {
+  const id = String(q.idAmericano || 'am' + Date.now()), total = Math.max(1, +q.total || 24);
+  const ts = leerTabla_('Torneos', 3);
+  if (ts.some(x => x.id === id)) throw new Error('Ese americano ya estaba guardado');
+  const ps = leerTabla_('Partidos', 6), base = Date.now(), js = leerJugadores_().map(j => j.id);
+  (q.partidos || []).forEach((m, i) => {
+    if (![...m.a, ...m.b].every(x => js.includes(x))) return;
+    const pa = Math.max(0, Math.min(total, Math.round(+m.pa || 0)));
+    ps.push({ id: id + '_' + i, fecha: new Date(base - 3600000 + i * 60000).toISOString(), a: m.a.slice(0, 2), b: m.b.slice(0, 2), pts: [pa, total - pa], estado: 'ok', por: yo.id, origen: 'americano' });
+  });
+  guardarPartidos_(ps);
+  ts.push({ id: id, fecha: ahora_(), tipo: 'americano', datos: q.resumen || {}, por: yo.id });
+  guardarTorneos_(ts);
+}
+function torneo_(q, yo) {
+  const id = String(q.idTorneo || 'to' + Date.now());
+  const ts = leerTabla_('Torneos', 3);
+  if (ts.some(x => x.id === id)) throw new Error('Ese torneo ya estaba guardado');
+  const ps = leerTabla_('Partidos', 6), base = Date.now(), js = leerJugadores_().map(j => j.id);
+  (q.partidos || []).forEach((m, i) => {
+    if (![...m.a, ...m.b].every(x => js.includes(x))) return;
+    ps.push({ id: id + '_' + i, fecha: new Date(base - 3600000 + i * 60000).toISOString(), a: m.a.slice(0, 2), b: m.b.slice(0, 2), sets: [[+m.ga || 0, +m.gb || 0]], estado: 'ok', por: yo.id, origen: 'torneo' });
+  });
+  guardarPartidos_(ps);
+  ts.push({ id: id, fecha: ahora_(), tipo: 'torneo', datos: q.resumen || {}, por: yo.id });
+  guardarTorneos_(ts);
+  if (q.proximo) {
+    const pr = leerTabla_('Proximos', 4), p = pr.find(x => x.id === q.proximo);
+    if (p) { p.estado = 'jugado'; guardarProximos_(pr); }
+  }
+}
+function guardarTorneos_(ts) { escribirTabla_('Torneos', ts, x => [x.id, x.fecha, x.tipo]); }
+
+/* ---- torneo en directo (enlace #ver=…) ---- */
+function leerVivos_() {
+  return leerFilas_('Vivos', 5).map(r => ({ ver: r.c[0], idTorneo: r.c[1], estado: r.c[2], por: r.c[3], actualizado: r.c[4], datos: r.json, fila: r.fila }));
+}
+function guardarTorneoVivo_(q, yo) {
+  const ver = String(q.ver || '');
+  if (!/^[a-z0-9]{12,24}$/.test(ver)) throw new Error('Enlace no válido');
+  const est = ['abierto', 'cerrado', 'borrado'].includes(q.estado) ? q.estado : 'abierto';
+  const vs = leerVivos_(), v = vs.find(x => x.ver === ver), t = ahora_();
+  if (v && v.por !== yo.id && !yo.admin) throw new Error('Este torneo lo lleva ' + nombre_(v.por));
+  const fila = [ver, String(q.idTorneo || ''), est, v ? v.por : yo.id, t];
+  escribirFila_('Vivos', v ? v.fila : null, fila, q.datos || {});
+  return { soloEsto: { actualizado: t } };
+}
+function verTorneo_(q) {
+  const v = leerVivos_().find(x => x.ver === String(q.ver || ''));
+  if (!v) throw new Error('No existe ese torneo');
+  return { ok: true, torneo: { ver: v.ver, id: v.idTorneo, estado: v.estado, por: v.por, actualizado: v.actualizado, datos: v.datos } };
+}
+
+/* ---- fotos (en una carpeta de tu Google Drive) ---- */
+function carpeta_() {
+  const cfg = leerConfig_();
+  try { if (cfg.carpetaFotos) return DriveApp.getFolderById(cfg.carpetaFotos); } catch (e) {}
+  const f = DriveApp.createFolder((cfg.liga || LIGA_INICIAL) + ' · fotos');
+  ponerConfig_('carpetaFotos', f.getId());
+  return f;
+}
+function guardarImagen_(dataUrl, nombre) {
+  const m = String(dataUrl || '').match(/^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/);
+  if (!m) throw new Error('Esa imagen no vale');
+  if (m[2].length > 2500000) throw new Error('La foto es demasiado grande');
+  const blob = Utilities.newBlob(Utilities.base64Decode(m[2]), m[1], nombre + (m[1] === 'image/png' ? '.png' : '.jpg'));
+  return carpeta_().createFile(blob).getId();
+}
+function leerImagen_(fid) {
+  const b = DriveApp.getFileById(fid).getBlob();
+  return 'data:' + (b.getContentType() === 'image/png' ? 'image/png' : 'image/jpeg') + ';base64,' + Utilities.base64Encode(b.getBytes());
+}
+function borrarArchivo_(fid) { try { DriveApp.getFileById(fid).setTrashed(true); } catch (e) {} }
+function leerFotos_() {
+  const sh = hoja_('Fotos'), n = sh.getLastRow() - 1;
+  if (n < 1) return [];
+  return sh.getRange(2, 1, n, 5).getValues().map((r, i) => ({ tipo: String(r[0]), clave: String(r[1]), fid: String(r[2]), fecha: texto_(r[3]), por: String(r[4]), fila: i + 2 }));
+}
+function portada_(q) {
+  const l = leerFotos_().filter(f => f.tipo === 'portada'), f = l[l.length - 1];
+  if (!f) return { ok: true, portada: null };
+  if (q.tengo && q.tengo === f.fid) return { ok: true, portada: { igual: true, id: f.fid } };
+  try { return { ok: true, portada: { id: f.fid, fecha: f.fecha, por: f.por, data: leerImagen_(f.fid) } }; }
+  catch (e) { return { ok: true, portada: null }; }
+}
+function subirPortada_(q, yo) {
+  const fid = guardarImagen_(q.imagen, 'portada-' + Date.now());
+  const viejas = leerFotos_().filter(f => f.tipo === 'portada');
+  hoja_('Fotos').appendRow(['portada', '', fid, ahora_(), yo.id]);
+  // se guardan las 10 últimas portadas; las más viejas van a la papelera de Drive
+  viejas.slice(0, Math.max(0, viejas.length - 9)).reverse().forEach(f => { borrarArchivo_(f.fid); hoja_('Fotos').deleteRow(f.fila); });
+  return { soloEsto: {} };
+}
+function fotos_(q) {
+  const tengo = q.tengo || {}, out = {};
+  leerFotos_().filter(f => f.tipo === 'jugador').forEach(f => {
+    if (tengo[f.clave] === f.fid) { out[f.clave] = { fid: f.fid }; return; }
+    try { out[f.clave] = { fid: f.fid, data: leerImagen_(f.fid) }; } catch (e) {}
+  });
+  return { ok: true, fotos: out };
+}
+function subirFotoJugador_(q, yo) {
+  const fid = guardarImagen_(q.imagen, 'jugador-' + yo.id + '-' + Date.now());
+  const vieja = leerFotos_().find(f => f.tipo === 'jugador' && f.clave === yo.id);
+  if (vieja) { borrarArchivo_(vieja.fid); hoja_('Fotos').getRange(vieja.fila, 1, 1, 5).setValues([['jugador', yo.id, fid, ahora_(), yo.id]]); }
+  else hoja_('Fotos').appendRow(['jugador', yo.id, fid, ahora_(), yo.id]);
+  return { soloEsto: {} };
+}
+function fotoPartido_(q) {
+  const m = leerTabla_('Partidos', 6).find(x => x.id === q.id);
+  if (!m || !m.foto) return { ok: true, foto: null };
+  if (q.tengo && q.tengo === m.foto) return { ok: true, foto: { igual: true, fid: m.foto } };
+  try { return { ok: true, foto: { fid: m.foto, data: leerImagen_(m.foto) } }; }
+  catch (e) { return { ok: true, foto: null }; }
+}
+
+/* ---- sugerencias (las leen los admin desde la app) ---- */
+function sugerencia_(q, yo) {
+  const t = String(q.texto || '').trim();
+  if (t.length < 3 || t.length > 500) throw new Error('Entre 3 y 500 letras');
+  hoja_('Sugerencias').appendRow([ahora_(), yo.id, yo.n, t]);
+  avisar_(leerJugadores_().filter(j => j.admin && j.id !== yo.id).map(j => j.id), null, '💡 Sugerencia de ' + yo.n, t.slice(0, 120));
+}
+function verSugerencias_(q, yo) {
+  if (!yo.admin) throw new Error('Las sugerencias solo las ve el administrador');
+  const sh = hoja_('Sugerencias'), n = sh.getLastRow() - 1;
+  const l = n < 1 ? [] : sh.getRange(2, 1, n, 4).getValues().map(r => ({ fecha: texto_(r[0]), quien: String(r[1]), nombre: String(r[2]), texto: String(r[3]) }));
+  return { soloEsto: { sugerencias: l.reverse() } };
+}
+
+/* ============ AVISOS AL MÓVIL (opcional: Firebase) ============
+   Para activarlos: en Apps Script › Configuración del proyecto › Propiedades del script,
+   añade FCM_CUENTA con el JSON entero de la cuenta de servicio de tu proyecto de Firebase
+   (Firebase › Configuración del proyecto › Cuentas de servicio › Generar nueva clave privada).
+   Sin esa propiedad todo funciona igual y la app no enseña la parte de avisos. */
+function configFcm_() {
+  const s = PropertiesService.getScriptProperties().getProperty('FCM_CUENTA');
+  if (!s) return null;
+  try { const c = JSON.parse(s); return c.client_email && c.private_key && c.project_id ? c : null; } catch (e) { return null; }
+}
+function avisosAlta_(q, yo) {
+  if (!configFcm_()) throw new Error('Los avisos no están configurados');
+  const token = String(q.token || '');
+  if (token.length < 20) throw new Error('Dirección de avisos no válida');
+  const sh = hoja_('Avisos'), n = sh.getLastRow() - 1;
+  const filas = n < 1 ? [] : sh.getRange(2, 1, n, 5).getValues();
+  const i = filas.findIndex(r => String(r[1]) === token);
+  const fila = [yo.id, token, JSON.stringify(q.prefs || {}), textoCorto_(q.disp, 40), ahora_()];
+  if (i >= 0) sh.getRange(i + 2, 1, 1, 5).setValues([fila]); else sh.appendRow(fila);
+}
+function avisosBaja_(q, yo) {
+  const sh = hoja_('Avisos'), n = sh.getLastRow() - 1;
+  if (n < 1) return;
+  const filas = sh.getRange(2, 1, n, 5).getValues();
+  for (let i = filas.length - 1; i >= 0; i--) if (String(filas[i][1]) === String(q.token || '')) sh.deleteRow(i + 2);
+}
+function avisosPrueba_(q, yo) {
+  const r = avisar_([yo.id], null, '🔔 Aviso de prueba', 'Si ves esto, los avisos funcionan.', true);
+  return { soloEsto: Object.assign(estado_(), { aviso: r }) };
+}
+/** Manda un aviso a esos jugadores (según lo que cada uno haya elegido). Nunca hace fallar la acción. */
+function avisar_(ids, tipo, titulo, cuerpo, incluirme) {
+  const res = { enviados: 0, errores: [] };
+  try {
+    const c = configFcm_(); if (!c || !ids || !ids.length) { if (!c) res.errores.push('Los avisos no están configurados.'); return res; }
+    const sh = hoja_('Avisos'), n = sh.getLastRow() - 1; if (n < 1) { res.errores.push('Este móvil no está en la lista.'); return res; }
+    const filas = sh.getRange(2, 1, n, 5).getValues().filter(r => ids.includes(String(r[0])) && (!tipo || JSON.parse(r[2] || '{}')[tipo] !== false));
+    if (!filas.length) { res.errores.push('Este móvil no está en la lista.'); return res; }
+    const tok = tokenGoogle_(c), url = leerConfig_().url || '';
+    const peticiones = filas.map(r => ({
+      url: 'https://fcm.googleapis.com/v1/projects/' + c.project_id + '/messages:send', method: 'post', contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + tok }, muteHttpExceptions: true,
+      payload: JSON.stringify({ message: { token: String(r[1]), notification: { title: titulo, body: cuerpo }, webpush: url ? { fcm_options: { link: url } } : undefined } })
+    }));
+    UrlFetchApp.fetchAll(peticiones).forEach((rp, i) => {
+      if (rp.getResponseCode() === 200) res.enviados++;
+      else {
+        res.errores.push('Firebase dice ' + rp.getResponseCode());
+        if (rp.getResponseCode() === 404) avisosBaja_({ token: String(filas[i][1]) }); // móvil que ya no existe
+      }
+    });
+  } catch (e) { res.errores.push(String(e.message || e)); }
+  return res;
+}
+function tokenGoogle_(c) {
+  const cache = CacheService.getScriptCache(), g = cache.get('fcm-token'); if (g) return g;
+  const b64 = o => Utilities.base64EncodeWebSafe(JSON.stringify(o)).replace(/=+$/, '');
+  const now = Math.floor(Date.now() / 1000);
+  const sin = b64({ alg: 'RS256', typ: 'JWT' }) + '.' + b64({ iss: c.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 });
+  const firma = Utilities.base64EncodeWebSafe(Utilities.computeRsaSha256Signature(sin, c.private_key)).replace(/=+$/, '');
+  const r = UrlFetchApp.fetch('https://oauth2.googleapis.com/token', { method: 'post', payload: { grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: sin + '.' + firma } });
+  const t = JSON.parse(r.getContentText()).access_token;
+  cache.put('fcm-token', t, 3000);
+  return t;
+}
+const DIAS_ = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const fechaTxt_ = c => { const d = new Date(c), z = Session.getScriptTimeZone();
+  return DIAS_[+Utilities.formatDate(d, z, 'u') % 7] + ' ' + Utilities.formatDate(d, z, 'd') + ' a las ' + Utilities.formatDate(d, z, 'HH:mm'); };
+
+/* ============ HOJA: leer y escribir ============ */
+let MEMO_ = {};
+function hoja_(n) {
+  if (MEMO_['sh' + n]) return MEMO_['sh' + n];
+  const sh = SpreadsheetApp.getActive().getSheetByName(n);
+  if (!sh) throw new Error('Falta la pestaña «' + n + '». Ejecuta «configurar» en Apps Script');
+  return (MEMO_['sh' + n] = sh);
+}
+/** Sheets a veces devuelve fechas o números: todo a texto. */
+function texto_(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss");
+  return v == null ? '' : String(v);
+}
+function leerConfig_() {
+  if (MEMO_.cfg) return MEMO_.cfg;
+  const sh = hoja_('Config'), n = sh.getLastRow() - 1, o = {};
+  if (n > 0) sh.getRange(2, 1, n, 2).getValues().forEach(r => {
+    const k = String(r[0]).trim(); if (!k) return;
+    o[k] = r[1] instanceof Date ? Utilities.formatDate(r[1], Session.getScriptTimeZone(), 'yyyy-MM-dd') : String(r[1]).trim();
+  });
+  return (MEMO_.cfg = o);
+}
+function ponerConfig_(k, v) {
+  const sh = hoja_('Config'), n = sh.getLastRow() - 1;
+  const ks = n > 0 ? sh.getRange(2, 1, n, 1).getValues().map(r => String(r[0]).trim()) : [];
+  const i = ks.indexOf(k);
+  if (i >= 0) sh.getRange(i + 2, 2).setValue(String(v)); else sh.appendRow([k, String(v)]);
+  delete MEMO_.cfg;
+}
+function recordarSitio_(s) {
+  if (!s) return;
+  const l = String(leerConfig_().sitios || '').split(/[,;\n]/).map(x => x.trim()).filter(Boolean);
+  if (l.some(x => x.toLowerCase() === s.toLowerCase())) return;
+  l.push(s.replace(/[,;]/g, ' ')); ponerConfig_('sitios', l.slice(-12).join(', '));
+}
+const SI_ = v => /^(s[ií]|si|yes|true|1|x|✓|✔)$/i.test(String(v).trim());
+function leerJugadores_() {
+  if (MEMO_.js) return MEMO_.js;
+  const sh = hoja_('Jugadores'), n = sh.getLastRow() - 1;
+  const l = n < 1 ? [] : sh.getRange(2, 1, n, 5).getValues().map((r, i) => ({
+    id: String(r[0]).trim(), n: String(r[1]).trim(), activo: String(r[2]).trim() === '' ? true : SI_(r[2]),
+    admin: SI_(r[3]), pinHash: String(r[4]).trim(), fila: i + 2
+  })).filter(j => j.id && j.n);
+  return (MEMO_.js = l);
+}
+/** Filas con columnas a la vista + el JSON (troceado) desde la columna «desde». */
+function leerFilas_(n, desde) {
+  const sh = hoja_(n), filas = sh.getLastRow() - 1;
+  if (filas < 1) return [];
+  const cols = Math.max(desde + 1, sh.getLastColumn());
+  return sh.getRange(2, 1, filas, cols).getValues().map((r, i) => {
+    const s = r.slice(desde).map(texto_).join('');
+    let json = null; try { json = s ? JSON.parse(s) : null; } catch (e) {}
+    return { c: r.slice(0, desde).map(texto_), json: json, fila: i + 2 };
+  });
+}
+function leerTabla_(n, desde) {
+  const k = 'tb' + n; if (MEMO_[k]) return MEMO_[k];
+  return (MEMO_[k] = leerFilas_(n, desde).map(r => r.json).filter(Boolean));
+}
+function trozos_(o) {
+  const s = JSON.stringify(o), out = [];
+  for (let i = 0; i < s.length; i += TROZO) out.push(s.slice(i, i + TROZO));
+  return out.length ? out : [''];
+}
+function escribirTabla_(n, lista, vista) {
+  const sh = hoja_(n), cab = PESTANAS[n].length - 1;
+  const filas = lista.map(x => vista(x).map(texto_).concat(trozos_(x)));
+  const ancho = Math.max(cab + 1, ...filas.map(f => f.length));
+  filas.forEach(f => { while (f.length < ancho) f.push(''); });
+  const viejas = sh.getLastRow() - 1;
+  if (viejas > 0) sh.getRange(2, 1, viejas, Math.max(ancho, sh.getLastColumn())).clearContent();
+  if (filas.length) sh.getRange(2, 1, filas.length, ancho).setNumberFormat('@').setValues(filas);
+  delete MEMO_['tb' + n];
+}
+function escribirFila_(n, fila, vista, json) {
+  const sh = hoja_(n), f = vista.map(texto_).concat(trozos_(json));
+  const r = fila || sh.getLastRow() + 1;
+  const ancho = Math.max(f.length, sh.getLastColumn());
+  while (f.length < ancho) f.push('');
+  sh.getRange(r, 1, 1, ancho).setNumberFormat('@').setValues([f]);
+}
+function leerPorra_() {
+  const sh = hoja_('Porra'), n = sh.getLastRow() - 1;
+  if (n < 1) return [];
+  return sh.getRange(2, 1, n, 3).getValues().map(r => { let g = []; try { g = JSON.parse(r[2]); } catch (e) {} return { prox: String(r[0]), quien: String(r[1]), gana: g }; }).filter(x => x.prox);
+}
+function escribirPorra_(l) {
+  const sh = hoja_('Porra'), n = sh.getLastRow() - 1;
+  if (n > 0) sh.getRange(2, 1, n, 3).clearContent();
+  if (l.length) sh.getRange(2, 1, l.length, 3).setNumberFormat('@').setValues(l.map(x => [x.prox, x.quien, JSON.stringify(x.gana)]));
+}
