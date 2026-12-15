@@ -458,7 +458,7 @@ let JUGADORES = [], NOMBRE = {};
 let LIGA = 'LIGA ANGELINES PÁDEL GROUP';
 let TEMPORADA = {nombre:'Temporada', ini:'2000-01-01', fin:'2999-12-31'};
 const nom = p => NOMBRE[p] || '¿?';
-function ponerJugadores(l){ JUGADORES = l; NOMBRE = Object.fromEntries(l.concat((typeof E!=='undefined'&&E&&E.invitados)||[]).map(j=>[j.id,j.n])); }
+function ponerJugadores(l){ JUGADORES = (l||[]).slice().sort((x,y)=>String(x.n).localeCompare(String(y.n),'es',{sensitivity:'base'})); NOMBRE = Object.fromEntries(l.concat((typeof E!=='undefined'&&E&&E.invitados)||[]).map(j=>[j.id,j.n])); }
 function ponerCfg(c){ c=c||{}; LIGA = c.liga || 'LIGA ANGELINES PÁDEL GROUP';
   TEMPORADA = {nombre:c.temporada||'Temporada', ini:c.inicio||'2000-01-01', fin:c.fin||'2999-12-31'}; }
 const activos = () => JUGADORES.filter(j=>j.activo!==false);
