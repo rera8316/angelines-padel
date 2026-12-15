@@ -175,7 +175,8 @@ function estado_() {
     sitios: String(cfg.sitios || '').split(/[,;\n]/).map(s => s.trim()).filter(Boolean),
     sugerenciasN: Math.max(0, hoja_('Sugerencias').getLastRow() - 1),
     vivos: vivos,
-    avisosPiloto: fcm ? [] : undefined // sin Firebase configurado, la app no enseña los avisos
+    avisosPiloto: fcm ? [] : undefined, // sin Firebase configurado, la app no enseña los avisos
+    fbWeb: fcm ? configWeb_() : undefined
   };
 }
 
@@ -253,7 +254,7 @@ function apuntar_(q, yo) {
   const a = idsValidos_(q.a, 2), b = idsValidos_(q.b, 2);
   if (a.some(x => b.includes(x))) throw new Error('Alguien está en las dos parejas');
   const sets = setsValidos_(q.sets), t = ahora_();
-  const m = { id: 'm' + Date.now(), fecha: t, creado: t, a: a, b: b, sets: sets, estado: 'ok', por: yo.id, origen: 'partido', confirmado_por: '' };
+  const m = { id: 'm' + Date.now() + Math.floor(Math.random() * 1000), fecha: t, creado: t, a: a, b: b, sets: sets, estado: 'ok', por: yo.id, origen: 'partido', confirmado_por: '' };
   if (q.inacabado) m.inacabado = true;
   if (q.amistoso) m.amistoso = true;
   const ps = leerTabla_('Partidos', 6); ps.push(m); guardarPartidos_(ps);
@@ -384,7 +385,7 @@ function crearProximo_(q, yo) {
   if ((tipo === 'quedada' || tipo === 'torneo') && titulo.length < 2) throw new Error('Ponle nombre');
   const conPar = tipo === 'partido' && jug.length === 4 && !!q.conParejas;
   const p = {
-    id: 'x' + Date.now(), tipo: tipo, titulo: titulo, cuando: cuandoValido_(q.cuando), sitio: textoCorto_(q.sitio, 40),
+    id: 'x' + Date.now() + Math.floor(Math.random() * 1000), tipo: tipo, titulo: titulo, cuando: cuandoValido_(q.cuando), sitio: textoCorto_(q.sitio, 40),
     jugadores: jug, por: yo.id, estado: 'abierto',
     parejas: tipo === 'reto' || conPar ? [jug.slice(0, 2), jug.slice(2, 4)] : null,
     reto: tipo === 'reto' ? 'pendiente' : '',
@@ -613,14 +614,24 @@ function verSugerencias_(q, yo) {
 }
 
 /* ============ AVISOS AL MÓVIL (opcional: Firebase) ============
-   Para activarlos: en Apps Script › Configuración del proyecto › Propiedades del script,
-   añade FCM_CUENTA con el JSON entero de la cuenta de servicio de tu proyecto de Firebase
-   (Firebase › Configuración del proyecto › Cuentas de servicio › Generar nueva clave privada).
-   Sin esa propiedad todo funciona igual y la app no enseña la parte de avisos. */
+   Para activarlos: en Apps Script › ⚙️ Configuración del proyecto › Propiedades del script, añade tres:
+     FCM_CUENTA → el JSON entero de la cuenta de servicio
+                  (Firebase › Configuración del proyecto › Cuentas de servicio › Generar nueva clave privada)
+     FB_WEB     → el bloque firebaseConfig de tu app web (Configuración del proyecto › General › Tus apps)
+     FB_VAPID   → la clave de Web Push (Configuración del proyecto › Cloud Messaging › Certificados push web)
+   Sin ellas todo funciona igual y la app no enseña la parte de avisos. */
 function configFcm_() {
   const s = PropertiesService.getScriptProperties().getProperty('FCM_CUENTA');
   if (!s) return null;
   try { const c = JSON.parse(s); return c.client_email && c.private_key && c.project_id ? c : null; } catch (e) { return null; }
+}
+/** Configuración web de Firebase (es pública por diseño): FB_WEB = el objeto firebaseConfig en JSON, FB_VAPID = clave de Web Push. */
+function configWeb_() {
+  const pr = PropertiesService.getScriptProperties();
+  let cfg = null;
+  try { cfg = JSON.parse(String(pr.getProperty('FB_WEB') || '').replace(/^[^{]*/, '').replace(/[^}]*$/, '').replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":').replace(/'/g, '"').replace(/,\s*}/g, '}')); } catch (e) {}
+  const vapid = String(pr.getProperty('FB_VAPID') || '').trim();
+  return cfg && cfg.apiKey && vapid ? { cfg: cfg, vapid: vapid } : undefined;
 }
 function avisosAlta_(q, yo) {
   if (!configFcm_()) throw new Error('Los avisos no están configurados');
