@@ -219,6 +219,11 @@ table.clas td.r{text-align:right;font-variant-numeric:tabular-nums;font-weight:7
 .portada p{margin:0 0 16px;opacity:.9}
 .portada .btn{background:var(--bola);color:#141414;padding:13px 26px}
 .bola{display:inline-block;width:30px;height:30px;border-radius:50%;background:var(--bola);margin-bottom:14px;box-shadow:inset -4px -4px 0 rgba(0,0,0,.12)}
+.logo{display:block;width:92px;height:auto;margin:0 0 14px;filter:drop-shadow(0 6px 14px rgba(0,0,0,.45))}
+.portada .logo{width:64px;margin-bottom:10px}
+header.conLogo{padding-left:max(78px, calc(env(safe-area-inset-left, 0px) + 60px))}
+header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px));top:50%;transform:translateY(-50%);width:48px;height:auto;margin-top:calc(env(safe-area-inset-top, 0px) / 2)}
+@media (max-width:389px){header h1{font-size:16px;letter-spacing:.6px}}
 .oculto{display:none!important}
 @media (prefers-reduced-motion:reduce){.toast{transition:none}}
 .racha.s{background:#f3eee8;color:#6e5a48}
@@ -243,7 +248,8 @@ table.clas td.r{text-align:right;font-variant-numeric:tabular-nums;font-weight:7
 </div>
 
 <div class="app oculto" id="app">
-  <header>
+  <header class="conLogo">
+    <img class="logoCab" src="logo.png" alt="">
     <h1 id="tituloLiga">LIGA PÁDEL G24</h1>
     <div class="temporada" id="temporada"></div>
     <button class="yo" id="btnYo"></button>
@@ -2322,7 +2328,7 @@ function textoFoto(f){
 function mostrarPortada(f){
   if(!fotoValida(f)) return;
   const p=$('portada');
-  p.innerHTML=`<div class="marco"><img class="fondo" src="${f.data}" alt=""><img class="foto" src="${f.data}" alt="Foto de la semana"></div><div class="pie"><div class="bola"></div><h1>${esc(LIGA)}</h1><p>${esc(textoFoto(f))}</p><button class="btn" type="button">Entrar</button></div>`;
+  p.innerHTML=`<div class="marco"><img class="fondo" src="${f.data}" alt=""><img class="foto" src="${f.data}" alt="Foto de la semana"></div><div class="pie"><img class="logo" src="logo.png" alt=""><h1>${esc(LIGA)}</h1><p>${esc(textoFoto(f))}</p><button class="btn" type="button">Entrar</button></div>`;
   p.classList.remove('oculto');
 }
 $('portada').onclick=()=>$('portada').classList.add('oculto');
@@ -2679,7 +2685,7 @@ function entrada(){
   $('entrada').classList.remove('oculto'); $('app').classList.add('oculto');
   const d=$('entradaDentro');
   if(!DEMO && !E.codigo){
-    d.innerHTML=`<div class="bola"></div><h1>${esc(LIGA)}</h1><p>Pon el código del grupo. Está en el WhatsApp.</p>
+    d.innerHTML=`<img class="logo" src="logo.png" alt=""><h1>${esc(LIGA)}</h1><p>Pon el código del grupo. Está en el WhatsApp.</p>
       <form id="fCodigo"><input id="inCodigo" inputmode="numeric" autocomplete="off" maxlength="8" aria-label="Código del grupo"><button class="btn" type="submit">Entrar</button></form>
       <p id="codigoMsg" style="margin-top:14px"></p>`;
     $('fCodigo').onsubmit=async ev=>{ ev.preventDefault(); const c=$('inCodigo').value.trim(); if(!c) return;
@@ -2689,7 +2695,7 @@ function entrada(){
     $('inCodigo').focus(); return;
   }
   const lista=activos();
-  d.innerHTML=`<div class="bola"></div><h1>${esc(LIGA)}</h1><p>Toca tu nombre.</p>
+  d.innerHTML=`<img class="logo" src="logo.png" alt=""><h1>${esc(LIGA)}</h1><p>Toca tu nombre.</p>
     <div class="chips">${lista.map(j=>`<button class="chip" data-soy="${esc(j.id)}">${esc(j.n)}</button>`).join('') || '<span>Todavía no hay jugadores en la lista.</span>'}</div>
     ${DEMO?`<p style="margin-top:28px;font-size:12.5px;opacity:.7">Modo demo: nombres inventados y todo se guarda solo en este móvil.</p><button class="chip" id="btnReinicio" style="margin-top:6px;background:transparent;color:#fff;border-color:rgba(255,255,255,.4)">↺ Volver a los datos de ejemplo</button>`:''}`;
   d.querySelectorAll('[data-soy]').forEach(b=>b.onclick=()=>{ if(DEMO){ E.yo=b.dataset.soy; guardar(); entrarComo(); } else pantallaPin(b.dataset.soy,false); });
@@ -2704,7 +2710,7 @@ function pantallaPin(id, alArrancar){
   let crear=!j.pin;
   const d=$('entradaDentro');
   const pinta=(msg)=>{
-    d.innerHTML=`<div class="bola"></div><h1>Hola, ${esc(j.n)}</h1>
+    d.innerHTML=`<img class="logo" src="logo.png" alt=""><h1>Hola, ${esc(j.n)}</h1>
       <p>${crear?'Ponte un PIN de 4 cifras. Solo te lo pedirá si cambias de móvil, así que apúntatelo.':'Escribe tu PIN de 4 cifras.'}</p>
       <form id="fPin"><input id="inPin" type="password" inputmode="numeric" autocomplete="off" maxlength="4" aria-label="PIN">
       ${crear?'<input id="inPin2" type="password" inputmode="numeric" autocomplete="off" maxlength="4" aria-label="Repite el PIN" placeholder="otra vez" style="margin-top:10px">':''}
@@ -2802,7 +2808,7 @@ if(verEnlace){
   if(cEnlace===E.codigo) arrancar();
   else {
     E.codigo=cEnlace;
-    $('entrada').classList.remove('oculto'); $('entradaDentro').innerHTML='<div class="bola"></div><h1>LIGA PÁDEL G24</h1><p>Entrando…</p>';
+    $('entrada').classList.remove('oculto'); $('entradaDentro').innerHTML='<img class="logo" src="logo.png" alt=""><h1>LIGA PÁDEL G24</h1><p>Entrando…</p>';
     api({accion:'leer'}).then(j=>{ aplicar(j); arrancar(); })
       .catch(e=>{ if(e&&e.message==='codigo'){ E.codigo=null; guardar(); toast('El código del enlace no vale. Pídelo en el grupo.'); } entrada(); });
   }
