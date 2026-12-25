@@ -739,9 +739,11 @@ function hoja_(n) {
   if (MEMO_['sh' + n]) return MEMO_['sh' + n];
   let sh = SpreadsheetApp.getActive().getSheetByName(n);
   if (!sh && PESTANAS_NUEVAS[n]) { // pestañas de las mejoras de diciembre: se crean solas la primera vez
-    sh = SpreadsheetApp.getActive().insertSheet(n);
-    sh.getRange(1, 1, 1, PESTANAS_NUEVAS[n].length).setValues([PESTANAS_NUEVAS[n]]).setFontWeight('bold');
-    sh.setFrozenRows(1); sh.getRange('A:Z').setNumberFormat('@');
+    try {
+      sh = SpreadsheetApp.getActive().insertSheet(n);
+      sh.getRange(1, 1, 1, PESTANAS_NUEVAS[n].length).setValues([PESTANAS_NUEVAS[n]]).setFontWeight('bold');
+      sh.setFrozenRows(1); sh.getRange('A:Z').setNumberFormat('@');
+    } catch (e) { sh = SpreadsheetApp.getActive().getSheetByName(n); } // otra petición la creó a la vez
   }
   if (!sh) throw new Error('Falta la pestaña «' + n + '». Ejecuta «configurar» en Apps Script');
   return (MEMO_['sh' + n] = sh);
