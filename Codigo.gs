@@ -164,15 +164,19 @@ function estado_() {
   const fcm = configFcm_();
   return {
     ok: true,
-    cfg: { liga: cfg.liga || LIGA_INICIAL, temporada: cfg.temporada || 'Temporada', inicio: cfg.inicio, fin: cfg.fin },
-    jugadores: js.map(j => ({ id: j.id, n: j.n, activo: j.activo, pin: !!j.pinHash })),
+    cfg: { liga: cfg.liga || LIGA_INICIAL, temporada: cfg.temporada || 'Temporada', inicio: cfg.inicio, fin: cfg.fin,
+      divisiones: SI_(cfg.divisiones || ''), divSuben: Math.max(1, Math.min(5, +cfg.divSuben || 2)), divInicio: cfg.divInicio || '',
+      pasadas: listaJSON_(cfg.temporadasPasadas) },
+    jugadores: js.map(j => ({ id: j.id, n: j.n, activo: j.activo, pin: !!j.pinHash, lesion: j.lesion || undefined })),
     admins: js.filter(j => j.admin).map(j => j.id),
     partidos: leerTabla_('Partidos', 6),
     proximos: proximos,
     proxJugados: proxJugados,
     porra: leerPorra_(),
     torneos: leerTabla_('Torneos', 3),
-    sitios: String(cfg.sitios || '').split(/[,;\n]/).map(s => s.trim()).filter(Boolean),
+    sitios: sitios_(),
+    disp: leerDisp_(),
+    cuentas: leerCuentas_().filter(c => !saldado_(c) || Date.now() - ms_(c.fecha) < 30 * 864e5),
     sugerenciasN: Math.max(0, hoja_('Sugerencias').getLastRow() - 1),
     vivos: vivos,
     avisosPiloto: fcm ? [] : undefined, // sin Firebase configurado, la app no enseña los avisos
@@ -209,7 +213,12 @@ const ACCIONES = {
   verSugerencias: verSugerencias_,
   avisosAlta: avisosAlta_,
   avisosBaja: avisosBaja_,
-  avisosPrueba: avisosPrueba_
+  avisosPrueba: avisosPrueba_,
+  disponibilidad: disponibilidad_,
+  parte: parte_,
+  gastoPista: gastoPista_,
+  saldarPista: saldarPista_,
+  borrarGasto: borrarGasto_
 };
 
 const ahora_ = () => new Date().toISOString();
@@ -396,16 +405,38 @@ function crearProximo_(q, yo) {
   recordarSitio_(p.sitio);
   if (tipo === 'reto') avisar_(p.parejas[1], 'reto', '⚔️ Os retan', lista_(p.parejas[0]) + ' os retan: ' + fechaTxt_(p.cuando) + '. Contestad en la app.');
   else if (tipo === 'partido' && jug.length === 4) avisar_(jug.filter(x => x !== yo.id), 'completo', '🎾 Partido completo', fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + ': ' + lista_(jug) + '.');
-  else if (tipo === 'partido') avisar_(js.filter(x => !jug.includes(x)), 'hueco', '🙋 Hay hueco', fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + ': ' + (jug.length === 3 ? 'falta uno' : 'faltan ' + (4 - jug.length)) + '.');
+  else if (tipo === 'partido') avisar_(leerJugadores_().filter(j => j.activo && !j.lesion && !jug.includes(j.id)).map(j => j.id), 'hueco', '🙋 Hay hueco', fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + ': ' + (jug.length === 3 ? 'falta uno' : 'faltan ' + (4 - jug.length)) + '.');
 }
 function editarProximo_(q, yo) {
   const { pr, p } = buscarProx_(q.id);
   if (p.por !== yo.id && !yo.admin) throw new Error('Lo cambia quien lo organizó');
   const c = cuandoValido_(q.cuando);
   if (new Date(c).getTime() < Date.now()) throw new Error('Esa hora ya ha pasado');
+  const cambiaHora = c !== p.cuando || textoCorto_(q.sitio, 40) !== (p.sitio || '');
+  if (c !== p.cuando) { delete p.rec1; delete p.rec2; }
   p.cuando = c; p.sitio = textoCorto_(q.sitio, 40);
+  if ((p.tipo === 'quedada' || p.tipo === 'torneo') && q.titulo != null) {
+    const t = textoCorto_(q.titulo, 40); if (t.length < 2) throw new Error('Ponle nombre'); p.titulo = t;
+  }
+  if (p.tipo === 'torneo' && q.plazas != null) p.plazas = Math.max(3, Math.min(24, +q.plazas || p.plazas || 8));
+  let entran = [], salen = [];
+  if (Array.isArray(q.jugadores) && (p.tipo === 'partido' || p.tipo === 'quedada')) {
+    const js = leerJugadores_().map(j => j.id);
+    const nuevos = q.jugadores.filter((x, i, l) => js.includes(x) && l.indexOf(x) === i);
+    if (p.tipo === 'partido' && nuevos.length > 4) throw new Error('Como mucho cuatro');
+    if (!nuevos.length) throw new Error('Tiene que quedar al menos uno');
+    entran = nuevos.filter(x => !p.jugadores.includes(x)); salen = p.jugadores.filter(x => !nuevos.includes(x));
+    p.jugadores = nuevos;
+    p.espera = (p.espera || []).filter(x => !nuevos.includes(x));
+    if ((entran.length || salen.length) && p.parejas) { p.parejas = null; quitarPorraDe_(p.id); }
+  }
   guardarProximos_(pr); recordarSitio_(p.sitio);
-  avisar_(p.jugadores.filter(x => x !== yo.id), 'completo', '✏️ Cambio de convocatoria', (p.titulo || 'El partido') + ': ahora ' + fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + '.');
+  const que = (p.titulo || (p.tipo === 'reto' ? 'El reto' : 'El partido'));
+  const siguen = p.jugadores.filter(x => x !== yo.id && !entran.includes(x));
+  if (cambiaHora) avisar_(siguen, 'completo', '✏️ Cambio de convocatoria', que + ': ahora ' + fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + '.');
+  if (entran.length) avisar_(entran.filter(x => x !== yo.id), 'completo', '🎾 Te han apuntado', yo.n + ' te ha apuntado: ' + que.toLowerCase() + ' del ' + fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + '.');
+  if (salen.length) avisar_(salen.filter(x => x !== yo.id), 'completo', 'Cambio de convocatoria', yo.n + ' te ha quitado de ' + que.toLowerCase() + ' del ' + fechaTxt_(p.cuando) + '.');
+  if (p.tipo === 'partido' && p.jugadores.length === 4 && entran.length) avisar_(siguen, 'completo', '🎾 Partido completo', fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + ': ' + lista_(p.jugadores) + '.');
 }
 function borrarProximo_(q, yo) {
   const { pr, p } = buscarProx_(q.id);
@@ -426,8 +457,8 @@ function apuntarseProximo_(q, yo) {
     if (!p.jugadores.includes(q.con)) p.jugadores.splice(p.jugadores.indexOf(yo.id) + 1, 0, q.con);
     p.parTo = (p.parTo || []).concat([[yo.id, q.con]]);
   } else {
-    if (p.jugadores.includes(yo.id)) return;
-    if (lleno) throw new Error('Ya están los cuatro');
+    if (p.jugadores.includes(yo.id) || (p.espera || []).includes(yo.id)) return;
+    if (lleno) { p.espera = (p.espera || []).concat([yo.id]); guardarProximos_(pr); return; } // completo: a la lista de espera
     p.jugadores.push(yo.id);
   }
   guardarProximos_(pr);
@@ -435,13 +466,23 @@ function apuntarseProximo_(q, yo) {
 }
 function salirseProximo_(q, yo) {
   const { pr, p } = buscarProx_(q.id);
+  if ((p.espera || []).includes(yo.id) && !p.jugadores.includes(yo.id)) { // solo estaba de reserva
+    p.espera = p.espera.filter(x => x !== yo.id); guardarProximos_(pr); return;
+  }
   const estaba = p.jugadores.length;
   p.jugadores = p.jugadores.filter(x => x !== yo.id);
   if (p.parTo) p.parTo = p.parTo.filter(par => !par.includes(yo.id));
   if (p.parejas && p.tipo !== 'reto') { p.parejas = null; quitarPorraDe_(p.id); }
+  let entra = null;
+  if (p.tipo === 'partido' && estaba === 4 && p.jugadores.length === 3 && (p.espera || []).length && !yaEmpezo_(p)) {
+    entra = p.espera.shift(); p.jugadores.push(entra); // entra el primero de la lista de espera
+  }
   guardarProximos_(pr);
-  if (p.tipo === 'partido' && estaba === 4 && p.jugadores.length === 3) {
-    const fuera = leerJugadores_().filter(j => j.activo && !p.jugadores.includes(j.id)).map(j => j.id);
+  if (entra) {
+    avisar_([entra], 'espera', '🎾 ¡Entras al partido!', yo.n + ' se ha salido y entras tú desde la lista de espera: ' + fechaTxt_(p.cuando) + (p.sitio ? ' en ' + p.sitio : '') + '. Si no puedes, sal desde la app.');
+    avisar_(p.jugadores.filter(x => x !== entra), 'completo', '🔄 Cambio en el partido', yo.n + ' se ha salido y entra ' + nombre_(entra) + ' (' + fechaTxt_(p.cuando) + ').');
+  } else if (p.tipo === 'partido' && estaba === 4 && p.jugadores.length === 3) {
+    const fuera = leerJugadores_().filter(j => j.activo && !j.lesion && !p.jugadores.includes(j.id)).map(j => j.id);
     avisar_(fuera, 'hueco', '🙋 Hay un hueco', yo.n + ' se ha salido del partido del ' + fechaTxt_(p.cuando) + '. ¿Te apuntas?');
   }
 }
@@ -696,10 +737,19 @@ const fechaTxt_ = c => { const d = new Date(c), z = Session.getScriptTimeZone();
 let MEMO_ = {};
 function hoja_(n) {
   if (MEMO_['sh' + n]) return MEMO_['sh' + n];
-  const sh = SpreadsheetApp.getActive().getSheetByName(n);
+  let sh = SpreadsheetApp.getActive().getSheetByName(n);
+  if (!sh && PESTANAS_NUEVAS[n]) { // pestañas de las mejoras de diciembre: se crean solas la primera vez
+    sh = SpreadsheetApp.getActive().insertSheet(n);
+    sh.getRange(1, 1, 1, PESTANAS_NUEVAS[n].length).setValues([PESTANAS_NUEVAS[n]]).setFontWeight('bold');
+    sh.setFrozenRows(1); sh.getRange('A:Z').setNumberFormat('@');
+  }
   if (!sh) throw new Error('Falta la pestaña «' + n + '». Ejecuta «configurar» en Apps Script');
   return (MEMO_['sh' + n] = sh);
 }
+const PESTANAS_NUEVAS = {
+  Disponibilidad: ['jugador', 'fechas', 'actualizado'],
+  Cuentas: ['id', 'fecha', 'pagó', 'importe', 'concepto', 'datos']
+};
 /** Sheets a veces devuelve fechas o números: todo a texto. */
 function texto_(v) {
   if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss");
@@ -721,20 +771,27 @@ function ponerConfig_(k, v) {
   if (i >= 0) sh.getRange(i + 2, 2).setValue(String(v)); else sh.appendRow([k, String(v)]);
   delete MEMO_.cfg;
 }
+const partirLista_ = v => String(v || '').split(/[,;\n]/).map(x => x.trim()).filter(Boolean);
+/** Los sitios fijos (Config › sitiosFijos) salen siempre; los que se escriben nuevos se guardan aparte (los 6 últimos). */
+function sitios_() {
+  const cfg = leerConfig_(), fijos = partirLista_(cfg.sitiosFijos), vistos = new Set(fijos.map(x => x.toLowerCase()));
+  return fijos.concat(partirLista_(cfg.sitios).filter(x => !vistos.has(x.toLowerCase())));
+}
 function recordarSitio_(s) {
   if (!s) return;
-  const l = String(leerConfig_().sitios || '').split(/[,;\n]/).map(x => x.trim()).filter(Boolean);
-  if (l.some(x => x.toLowerCase() === s.toLowerCase())) return;
-  l.push(s.replace(/[,;]/g, ' ')); ponerConfig_('sitios', l.slice(-12).join(', '));
+  if (sitios_().some(x => x.toLowerCase() === s.toLowerCase())) return;
+  const l = partirLista_(leerConfig_().sitios); l.push(s.replace(/[,;]/g, ' '));
+  ponerConfig_('sitios', l.slice(-6).join(', '));
 }
 const SI_ = v => /^(s[ií]|si|yes|true|1|x|✓|✔)$/i.test(String(v).trim());
 function leerJugadores_() {
   if (MEMO_.js) return MEMO_.js;
   const sh = hoja_('Jugadores'), n = sh.getLastRow() - 1;
-  const l = n < 1 ? [] : sh.getRange(2, 1, n, 5).getValues().map((r, i) => ({
-    id: String(r[0]).trim(), n: String(r[1]).trim(), activo: String(r[2]).trim() === '' ? true : SI_(r[2]),
-    admin: SI_(r[3]), pinHash: String(r[4]).trim(), fila: i + 2
-  })).filter(j => j.id && j.n);
+  const l = n < 1 ? [] : sh.getRange(2, 1, n, 6).getValues().map((r, i) => {
+    let lesion = null; try { lesion = r[5] ? JSON.parse(String(r[5])) : null; } catch (e) {}
+    return { id: String(r[0]).trim(), n: String(r[1]).trim(), activo: String(r[2]).trim() === '' ? true : SI_(r[2]),
+      admin: SI_(r[3]), pinHash: String(r[4]).trim(), lesion: lesion, fila: i + 2 };
+  }).filter(j => j.id && j.n);
   return (MEMO_.js = l);
 }
 /** Filas con columnas a la vista + el JSON (troceado) desde la columna «desde». */
@@ -758,7 +815,7 @@ function trozos_(o) {
   return out.length ? out : [''];
 }
 function escribirTabla_(n, lista, vista) {
-  const sh = hoja_(n), cab = PESTANAS[n].length - 1;
+  const sh = hoja_(n), cab = (PESTANAS[n] || PESTANAS_NUEVAS[n]).length - 1;
   const filas = lista.map(x => vista(x).map(texto_).concat(trozos_(x)));
   const ancho = Math.max(cab + 1, ...filas.map(f => f.length));
   filas.forEach(f => { while (f.length < ancho) f.push(''); });
@@ -783,4 +840,144 @@ function escribirPorra_(l) {
   const sh = hoja_('Porra'), n = sh.getLastRow() - 1;
   if (n > 0) sh.getRange(2, 1, n, 3).clearContent();
   if (l.length) sh.getRange(2, 1, l.length, 3).setNumberFormat('@').setValues(l.map(x => [x.prox, x.quien, JSON.stringify(x.gana)]));
+}
+
+
+/* ============ MEJORAS DE DICIEMBRE 2026 ============ */
+const listaJSON_ = v => { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch (e) { return []; } };
+const hoyISO_ = () => Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+
+/* ---- ¿Quién puede esta semana? ---- */
+function leerDisp_() {
+  const sh = hoja_('Disponibilidad'), n = sh.getLastRow() - 1, hoy = hoyISO_(), out = {};
+  if (n < 1) return out;
+  sh.getRange(2, 1, n, 2).getValues().forEach(r => {
+    const f = listaJSON_(r[1]).filter(x => x >= hoy); if (String(r[0]) && f.length) out[String(r[0])] = f;
+  });
+  return out;
+}
+function disponibilidad_(q, yo) {
+  const hoy = hoyISO_(), lim = Utilities.formatDate(new Date(Date.now() + 15 * 864e5), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const f = (Array.isArray(q.fechas) ? q.fechas : []).map(String).filter((x, i, l) => /^\d{4}-\d{2}-\d{2}$/.test(x) && x >= hoy && x <= lim && l.indexOf(x) === i).sort();
+  const sh = hoja_('Disponibilidad'), n = sh.getLastRow() - 1;
+  const ids = n > 0 ? sh.getRange(2, 1, n, 1).getValues().map(r => String(r[0])) : [];
+  const i = ids.indexOf(yo.id), fila = [yo.id, JSON.stringify(f), ahora_()];
+  if (i >= 0) sh.getRange(i + 2, 1, 1, 3).setValues([fila]); else sh.appendRow(fila);
+}
+
+/* ---- Parte médico ---- */
+const ZONAS_ = ['rodilla', 'codo', 'espalda', 'tobillo', 'hombro', 'otra'];
+function parte_(q, yo) {
+  const z = q.zona ? String(q.zona) : '';
+  if (z && !ZONAS_.includes(z)) throw new Error('Zona no válida');
+  hoja_('Jugadores').getRange(1, 6).setValue('lesion');
+  hoja_('Jugadores').getRange(yo.fila, 6).setValue(z ? JSON.stringify({ zona: z, desde: hoyISO_() }) : '');
+  delete MEMO_.js;
+}
+
+/* ---- Cuentas de la pista ---- */
+function leerCuentas_() { return leerTabla_('Cuentas', 5); }
+const saldado_ = c => (c.entre || []).filter(x => x !== c.por).every(x => (c.pagados || []).includes(x));
+function guardarCuentas_(l) { escribirTabla_('Cuentas', l, c => [c.id, c.fecha, nombre_(c.por), String(c.importe).replace('.', ','), c.concepto]); }
+function gastoPista_(q, yo) {
+  const imp = Math.round(+String(q.importe).replace(',', '.') * 100) / 100;
+  if (!(imp > 0 && imp <= 1000)) throw new Error('Pon un importe válido');
+  const js = leerJugadores_().map(j => j.id);
+  const entre = (Array.isArray(q.entre) ? q.entre : []).filter((x, i, l) => js.includes(x) && l.indexOf(x) === i);
+  if (entre.length < 2) throw new Error('Elige entre quién se reparte');
+  const c = { id: 'g' + Date.now() + Math.floor(Math.random() * 1000), fecha: ahora_(), por: yo.id, importe: imp,
+    concepto: textoCorto_(q.concepto, 40) || 'Pista', entre: entre, pagados: [], prox: q.prox ? String(q.prox) : undefined };
+  const l = leerCuentas_(); l.push(c); guardarCuentas_(l);
+  const parte = Math.round(imp / entre.length * 100) / 100;
+  avisar_(entre.filter(x => x !== yo.id), null, '💶 Cuentas de la pista', yo.n + ' pagó ' + c.concepto.toLowerCase() + ' (' + imp + ' €). Te toca ' + String(parte).replace('.', ',') + ' €.');
+}
+function saldarPista_(q, yo) {
+  const l = leerCuentas_(), c = l.find(x => x.id === q.id);
+  if (!c) throw new Error('Ese pago ya no está');
+  const quien = String(q.quien || yo.id);
+  if (!(c.entre || []).includes(quien) || quien === c.por) throw new Error('Esa persona no debe nada aquí');
+  if (yo.id !== quien && yo.id !== c.por && !yo.admin) throw new Error('Lo marca quien pagó o quien debe');
+  c.pagados = c.pagados || [];
+  if (q.deshacer) c.pagados = c.pagados.filter(x => x !== quien); else if (!c.pagados.includes(quien)) c.pagados.push(quien);
+  guardarCuentas_(l);
+}
+function borrarGasto_(q, yo) {
+  const l = leerCuentas_(), c = l.find(x => x.id === q.id);
+  if (!c) return;
+  if (c.por !== yo.id && !yo.admin) throw new Error('Lo borra quien lo apuntó');
+  guardarCuentas_(l.filter(x => x.id !== q.id));
+}
+
+/* ============ TAREAS AUTOMÁTICAS ============
+   Para activarlas, ejecuta UNA VEZ «instalarTareas» desde el editor y acepta el permiso nuevo de Google.
+   - Cada 15 minutos: recordatorio 2 h antes de cada partido y, 2 h después, «apunta el resultado» si nadie lo ha hecho.
+   - Cada noche: copia de seguridad de la hoja (los lunes, se guardan las 8 últimas) y cierre de temporada cuando toca. */
+function instalarTareas() {
+  ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('tareaRecordatorios').timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger('tareaNocturna').timeBased().atHour(4).everyDays(1).create();
+  const cfg = leerConfig_();
+  if (!cfg.sitiosFijos && cfg.sitios) { ponerConfig_('sitiosFijos', cfg.sitios); ponerConfig_('sitios', ''); }
+  [['divisiones', 'NO'], ['divSuben', '2']].forEach(([k, v]) => { if (leerConfig_()[k] == null) ponerConfig_(k, v); });
+  hoja_('Jugadores').getRange(1, 6).setValue('lesion').setFontWeight('bold');
+  hoja_('Disponibilidad'); hoja_('Cuentas');
+  copiaSeguridad_();
+  Logger.log('Tareas instaladas: recordatorios cada 15 minutos y tarea nocturna a las 4:00. Primera copia de seguridad hecha.');
+}
+function tareaRecordatorios() {
+  MEMO_ = {};
+  const l = LockService.getScriptLock(); if (!l.tryLock(30000)) return;
+  try {
+    const pr = leerTabla_('Proximos', 4), ahora = Date.now(); let cambia = false;
+    pr.forEach(p => {
+      if (p.estado === 'jugado' || p.estado === 'borrado' || !(p.jugadores || []).length) return;
+      const t = new Date(p.cuando).getTime(), hora = Utilities.formatDate(new Date(t), Session.getScriptTimeZone(), 'HH:mm');
+      if (!p.rec1 && ahora >= t - 2 * 3600e3 && ahora < t) {
+        p.rec1 = true; cambia = true;
+        const que = p.tipo === 'quedada' ? '🍻 ' + (p.titulo || 'Quedada') : p.tipo === 'torneo' ? '🏆 ' + (p.titulo || 'Torneo') : p.tipo === 'reto' ? '⚔️ Reto' : '🎾 Partido';
+        avisar_(p.jugadores, 'recordatorio', '⏰ Hoy a las ' + hora, que + (p.sitio ? ' en ' + p.sitio : '') + (p.tipo === 'partido' || p.tipo === 'reto' ? ': ' + lista_(p.jugadores) : '') + '.');
+      }
+      if (!p.rec2 && (p.tipo === 'partido' || p.tipo === 'reto') && p.jugadores.length === 4 && ahora >= t + 2 * 3600e3 && ahora < t + 26 * 3600e3) {
+        p.rec2 = true; cambia = true;
+        avisar_(p.jugadores, 'resultado', '✍️ ¿Quién ganó?', 'Apunta el resultado del partido de las ' + hora + ' en la app (y si quieres, la crónica y la foto).');
+      }
+    });
+    if (cambia) guardarProximos_(pr);
+  } finally { l.releaseLock(); }
+}
+function tareaNocturna() {
+  MEMO_ = {};
+  const l = LockService.getScriptLock(); if (!l.tryLock(60000)) return;
+  try {
+    if (new Date().getDay() === 1) copiaSeguridad_();
+    cierreTemporada_();
+  } finally { l.releaseLock(); }
+}
+/** Copia de la hoja entera en una carpeta de tu Drive. Se quedan las 8 últimas. */
+function copiaSeguridad_() {
+  const cfg = leerConfig_(); let carpeta = null;
+  try { if (cfg.carpetaCopias) carpeta = DriveApp.getFolderById(cfg.carpetaCopias); } catch (e) {}
+  if (!carpeta) { carpeta = DriveApp.createFolder((cfg.liga || LIGA_INICIAL) + ' · copias de seguridad'); ponerConfig_('carpetaCopias', carpeta.getId()); }
+  const ss = SpreadsheetApp.getActive();
+  DriveApp.getFileById(ss.getId()).makeCopy('Copia ' + hoyISO_() + ' · ' + ss.getName(), carpeta);
+  const fs = []; const it = carpeta.getFiles(); while (it.hasNext()) fs.push(it.next());
+  fs.sort((a, b) => b.getDateCreated() - a.getDateCreated()).slice(8).forEach(f => f.setTrashed(true));
+}
+/** El día después del fin de temporada: se guarda la que acaba (con sus trofeos) y empieza otra de la misma duración, todos a 1000. */
+function cierreTemporada_() {
+  const cfg = leerConfig_(), hoy = hoyISO_();
+  if (!cfg.fin || !/^\d{4}-\d{2}-\d{2}$/.test(cfg.fin) || hoy <= cfg.fin) return false;
+  const pasadas = listaJSON_(cfg.temporadasPasadas);
+  pasadas.push({ nombre: cfg.temporada || 'Temporada', inicio: cfg.inicio, fin: cfg.fin });
+  const d0 = new Date(cfg.inicio + 'T12:00:00'), d1 = new Date(cfg.fin + 'T12:00:00');
+  const dias = Math.max(60, Math.round((d1 - d0) / 864e5));
+  const ini = new Date(d1.getTime() + 864e5), fin = new Date(ini.getTime() + dias * 864e5);
+  const f = x => Utilities.formatDate(x, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  const nomT = 'Temporada ' + MES[ini.getMonth()] + ' ' + ini.getFullYear() + ' – ' + MES[fin.getMonth()] + ' ' + fin.getFullYear();
+  ponerConfig_('temporadasPasadas', JSON.stringify(pasadas));
+  ponerConfig_('inicio', f(ini)); ponerConfig_('fin', f(fin)); ponerConfig_('temporada', nomT);
+  avisar_(leerJugadores_().filter(j => j.activo).map(j => j.id), null, '🏆 Fin de ' + (cfg.temporada || 'temporada'),
+    'Se ha cerrado la temporada: el campeón y los trofeos ya están en la vitrina. Empieza la ' + nomT + ' y todos volvéis a 1000.');
+  return true;
 }
