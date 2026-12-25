@@ -72,7 +72,9 @@ function configurar() {
 }
 
 /* ============ ENTRADA ============ */
-function doGet() {
+function doGet(e) {
+  const pa = (e && e.parameter) || {};
+  if (pa.cal) return calendario_(pa);
   return salida_({ ok: true, liga: leerConfig_().liga || LIGA_INICIAL, info: 'Servidor de la liga funcionando. La app habla con él por POST.' });
 }
 
@@ -166,7 +168,7 @@ function estado_() {
     ok: true,
     cfg: { liga: cfg.liga || LIGA_INICIAL, temporada: cfg.temporada || 'Temporada', inicio: cfg.inicio, fin: cfg.fin,
       divisiones: SI_(cfg.divisiones || ''), divSuben: Math.max(1, Math.min(5, +cfg.divSuben || 2)), divInicio: cfg.divInicio || '',
-      pasadas: listaJSON_(cfg.temporadasPasadas) },
+      pasadas: listaJSON_(cfg.temporadasPasadas), sitiosFijos: partirLista_(cfg.sitiosFijos) },
     jugadores: js.map(j => ({ id: j.id, n: j.n, activo: j.activo, pin: !!j.pinHash, lesion: j.lesion || undefined })),
     admins: js.filter(j => j.admin).map(j => j.id),
     partidos: leerTabla_('Partidos', 6),
@@ -218,7 +220,8 @@ const ACCIONES = {
   parte: parte_,
   gastoPista: gastoPista_,
   saldarPista: saldarPista_,
-  borrarGasto: borrarGasto_
+  borrarGasto: borrarGasto_,
+  admin: admin_
 };
 
 const ahora_ = () => new Date().toISOString();
@@ -982,4 +985,93 @@ function cierreTemporada_() {
   avisar_(leerJugadores_().filter(j => j.activo).map(j => j.id), null, '🏆 Fin de ' + (cfg.temporada || 'temporada'),
     'Se ha cerrado la temporada: el campeón y los trofeos ya están en la vitrina. Empieza la ' + nomT + ' y todos volvéis a 1000.');
   return true;
+}
+
+
+/* ============ PANEL DEL ADMINISTRADOR ============ */
+function nombreValido_(v) {
+  const n = String(v || '').trim().replace(/\s+/g, ' ');
+  if (n.length < 2 || n.length > 20 || /[<>"&]/.test(n)) throw new Error('Pon un nombre de 2 a 20 letras');
+  return n;
+}
+const fechaISO_ = v => { const f = String(v || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || isNaN(new Date(f + 'T12:00:00'))) throw new Error('Fecha no válida'); return f; };
+function admin_(q, yo) {
+  if (!yo.admin) throw new Error('Esto solo lo puede hacer el administrador');
+  const js = leerJugadores_(), sh = hoja_('Jugadores');
+  const j = q.id ? js.find(x => x.id === q.id) : null;
+  if (q.id && !j) throw new Error('No existe ese jugador');
+  const hace = { alta: 1, renombrar: 1, activo: 1, pin: 1, admin: 1, temporada: 1, divisiones: 1, sitios: 1 };
+  if (!hace[q.que]) throw new Error('No sé hacer eso');
+  if (['renombrar', 'activo', 'pin', 'admin'].includes(q.que) && !j) throw new Error('Elige un jugador');
+  if (q.que === 'alta') { nuevoJugador_(q, yo); return; }
+  if (q.que === 'renombrar') {
+    const n = nombreValido_(q.nombre);
+    if (js.some(x => x.id !== j.id && x.n.toLowerCase() === n.toLowerCase())) throw new Error('Ya hay alguien con ese nombre');
+    sh.getRange(j.fila, 2).setValue(n);
+  }
+  if (q.que === 'activo') {
+    if (!q.activo && j.id === yo.id) throw new Error('No puedes darte de baja a ti mismo');
+    sh.getRange(j.fila, 3).setValue(q.activo ? 'SÍ' : 'NO');
+  }
+  if (q.que === 'pin') sh.getRange(j.fila, 5).setValue('');
+  if (q.que === 'admin') {
+    if (!q.admin && j.admin && js.filter(x => x.admin).length <= 1) throw new Error('Tiene que quedar al menos un administrador');
+    sh.getRange(j.fila, 4).setValue(q.admin ? 'SÍ' : 'NO');
+  }
+  if (q.que === 'temporada') {
+    const nom = textoCorto_(q.nombre, 40), ini = fechaISO_(q.inicio), fin = fechaISO_(q.fin);
+    if (nom.length < 2) throw new Error('Ponle nombre a la temporada');
+    if (fin <= ini) throw new Error('El fin tiene que ser después del inicio');
+    ponerConfig_('temporada', nom); ponerConfig_('inicio', ini); ponerConfig_('fin', fin);
+  }
+  if (q.que === 'divisiones') {
+    const antes = SI_(leerConfig_().divisiones || '');
+    ponerConfig_('divisiones', q.on ? 'SÍ' : 'NO');
+    ponerConfig_('divSuben', String(Math.max(1, Math.min(5, +q.suben || 2))));
+    if (q.on && !antes) ponerConfig_('divInicio', hoyISO_().slice(0, 7));
+  }
+  if (q.que === 'sitios') {
+    const l = (Array.isArray(q.lista) ? q.lista : partirLista_(q.lista)).map(x => textoCorto_(String(x).replace(/[,;]/g, ' '), 40)).filter(Boolean);
+    if (!l.length) throw new Error('Pon al menos un sitio');
+    ponerConfig_('sitiosFijos', l.filter((x, i) => l.findIndex(y => y.toLowerCase() === x.toLowerCase()) === i).slice(0, 12).join(', '));
+  }
+  delete MEMO_.js;
+}
+
+/* ============ CALENDARIO PARA SUSCRIBIRSE ============
+   webcal://…/exec?cal=p1&c=CODIGO  → los partidos de p1;  cal=todos → todos los de la liga. */
+function calendario_(pa) {
+  const cfg = leerConfig_();
+  if (String(pa.c || '').trim() !== String(cfg.codigo).trim()) return ContentService.createTextOutput('Código no válido');
+  const quien = String(pa.cal), js = leerJugadores_(), liga = cfg.liga || LIGA_INICIAL;
+  const desde = Date.now() - 45 * 864e5;
+  const ps = leerTabla_('Proximos', 4).filter(p => p.estado !== 'borrado' && p.cuando && new Date(p.cuando).getTime() > desde
+    && (quien === 'todos' || (p.jugadores || []).includes(quien) || (p.parejas || []).some(par => par.includes(quien))));
+  const esc = t => String(t || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  const dt = c => String(c).replace(/[-:]/g, '').slice(0, 13) + '00';
+  const fin = c => { const d = new Date(c + ':00Z'); d.setUTCMinutes(d.getUTCMinutes() + 90); return d.toISOString().replace(/[-:]/g, '').slice(0, 13) + '00'; };
+  const sello = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const nom = id => { const j = js.find(x => x.id === id); return j ? j.n : id; };
+  const lin = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Liga Angelines Padel//ES', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'X-WR-CALNAME:' + esc(quien === 'todos' ? liga : 'Pádel · ' + nom(quien)), 'X-WR-TIMEZONE:Europe/Madrid',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H', 'X-PUBLISHED-TTL:PT1H',
+    'BEGIN:VTIMEZONE', 'TZID:Europe/Madrid',
+    'BEGIN:DAYLIGHT', 'TZOFFSETFROM:+0100', 'TZOFFSETTO:+0200', 'TZNAME:CEST', 'DTSTART:19700329T020000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU', 'END:DAYLIGHT',
+    'BEGIN:STANDARD', 'TZOFFSETFROM:+0200', 'TZOFFSETTO:+0100', 'TZNAME:CET', 'DTSTART:19701025T030000', 'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU', 'END:STANDARD',
+    'END:VTIMEZONE'];
+  ps.forEach(p => {
+    const tit = p.tipo === 'quedada' ? '🍻 ' + (p.titulo || 'Quedada') : p.tipo === 'torneo' ? '🏆 ' + (p.titulo || 'Torneo') : p.tipo === 'reto' ? '⚔️ Reto de pádel' : '🎾 Pádel';
+    const quienes = (p.jugadores || []).map(nom).join(', ');
+    const desc = (quienes ? 'Van: ' + quienes : '') + (p.parejas ? '\n' + p.parejas[0].map(nom).join(' y ') + ' contra ' + p.parejas[1].map(nom).join(' y ') : '')
+      + ((p.espera || []).length ? '\nReservas: ' + p.espera.map(nom).join(', ') : '') + (cfg.url ? '\n' + cfg.url : '');
+    lin.push('BEGIN:VEVENT', 'UID:' + p.id + '@angelines-padel', 'DTSTAMP:' + sello,
+      'DTSTART;TZID=Europe/Madrid:' + dt(p.cuando), 'DTEND;TZID=Europe/Madrid:' + fin(p.cuando),
+      'SUMMARY:' + esc(tit + (p.sitio ? ' · ' + p.sitio : '')), 'DESCRIPTION:' + esc(desc));
+    if (p.sitio) lin.push('LOCATION:' + esc(p.sitio));
+    if (p.tipo !== 'quedada') lin.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + esc(tit), 'TRIGGER:-PT2H', 'END:VALARM');
+    lin.push('END:VEVENT');
+  });
+  lin.push('END:VCALENDAR');
+  const plegar = l => { const c = Array.from(l), out = []; for (let i = 0; i < c.length; i += 60) out.push((i ? ' ' : '') + c.slice(i, i + 60).join('')); return out.join('\r\n'); };
+  return ContentService.createTextOutput(lin.map(plegar).join('\r\n') + '\r\n').setMimeType(ContentService.MimeType.ICAL);
 }

@@ -168,7 +168,7 @@ nav button.apuntar .i{background:var(--verde);color:var(--bola);width:44px;heigh
 .pique .tx b{display:block}
 .pique .tx span{font-size:13px;color:var(--gris)}
 
-#cronicaImg,#resumenImg{width:100%;border-radius:12px;display:block;box-shadow:0 6px 20px rgba(0,0,0,.12)}
+#cronicaImg,#resumenImg,#informeImg{width:100%;border-radius:12px;display:block;box-shadow:0 6px 20px rgba(0,0,0,.12)}
 
 .ronda{margin-bottom:10px}
 .ronda h3{font-size:13px;margin:0 0 6px;color:var(--gris);text-transform:uppercase;letter-spacing:.5px}
@@ -237,7 +237,7 @@ header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px))
 .porra .acciones{margin-top:6px}
 .porra .apuestas{font-size:13.5px;margin-top:3px}
 .opPar{display:block;width:100%;text-align:left;margin-top:8px}
-#mesResumen{font:inherit;font-size:16px;padding:8px;border:1.5px solid var(--linea);border-radius:10px;background:#fff;color:var(--tinta);width:100%;margin-bottom:10px}
+#mesResumen,#tempInforme{font:inherit;font-size:16px;padding:8px;border:1.5px solid var(--linea);border-radius:10px;background:#fff;color:var(--tinta);width:100%;margin-bottom:10px}
 .dispDias{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
 .dispDias .dia{display:flex;flex-direction:column;align-items:center;gap:1px;padding:7px 0;border:1px solid var(--linea);border-radius:12px;background:#fff;font:inherit;color:inherit;cursor:pointer;min-width:0}
 .dispDias .dia .dn{font-size:10px;text-transform:uppercase;color:var(--gris)}
@@ -250,6 +250,16 @@ header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px))
 .divCab{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;margin:14px 0 4px;padding-bottom:4px;border-bottom:2px solid var(--bola)}
 .divCab:first-child{margin-top:0}
 .divCab .sub{font-size:12px}
+#adminCont input[type=text],#adminCont input[type=date],#adminCont select,#adminCont textarea{font:16px inherit;font-family:inherit;border:1px solid var(--linea);border-radius:10px;padding:9px;box-sizing:border-box;background:#fff;color:var(--tinta)}
+#adminCont textarea{width:100%;resize:vertical;line-height:1.4}
+.admFila{padding:10px 0;border-top:1px solid var(--linea)}
+.admFila .nom{font-weight:600}
+.admFila .nom small{display:block;font-weight:400;color:var(--gris);font-size:12px}
+.admFila .tag{font-size:11px;font-weight:600;background:var(--fondo);border:1px solid var(--linea);border-radius:999px;padding:1px 7px;margin-left:4px;color:var(--gris)}
+.admFila.baja .nom{opacity:.55}
+.admFila .acciones{margin-top:6px}
+.filaIn{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.filaIn input{flex:1;min-width:140px}
 </style>
 </head>
 <body>
@@ -312,6 +322,7 @@ header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px))
     </section>
 
     <section id="v-ficha" class="oculto"><div id="fichaCont"></div></section>
+    <section id="v-admin" class="oculto"><div id="adminCont"></div></section>
 
     <section id="v-vitrina" class="oculto">
       <div class="card">
@@ -381,6 +392,14 @@ header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px))
         <img id="resumenImg" alt="Resumen del mes">
         <div class="acciones" style="margin-top:12px"><button class="btn" id="btnCompartirMes" style="flex:1">Compartir imagen</button></div>
         <p class="sub" id="mesNota" style="margin:8px 0 0;text-align:center"></p>
+      </div>
+      <div class="card">
+        <h2>📊 El informe de la temporada</h2>
+        <p class="sub" style="margin:-4px 0 10px">El campeón, el podio y los récords de la temporada, en una imagen para mandar al grupo.</p>
+        <select id="tempInforme" aria-label="Temporada del informe"></select>
+        <img id="informeImg" alt="Informe de la temporada">
+        <div class="acciones" style="margin-top:12px"><button class="btn" id="btnCompartirTemp" style="flex:1">Compartir imagen</button></div>
+        <p class="sub" id="tempNota" style="margin:8px 0 0;text-align:center"></p>
       </div>
       <div class="card">
         <h2>📸 Foto de portada</h2>
@@ -454,6 +473,7 @@ header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px))
 <div class="toast" id="toast"></div>
 <canvas id="lienzo" width="1080" height="1350" class="oculto"></canvas>
 <canvas id="lienzoMes" width="1080" height="1350" class="oculto"></canvas>
+<canvas id="lienzoTemp" width="1080" height="1350" class="oculto"></canvas>
 
 <script>
 /* ======================================================================
@@ -1359,10 +1379,11 @@ function pintarProximos(){
     const nota = espera ? `<div class="sub" style="margin-top:3px">Cuando acepten, se abre la porra.</div>`
       : pasado && f===0 ? '<div class="sub" style="margin-top:3px">¿Cómo quedó?</div>'
       : !pasado ? `<div class="sub" style="margin-top:3px">${!reto && f===0 && !par ? '🔮 Para abrir la porra faltan las parejas: las pone uno de los cuatro o quien lo organizó. ' : ''}A partir de las ${new Date(p.cuando).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}${esHoy(p.cuando)?'':' de ese día'} podrás apuntar aquí el resultado, la crónica y la foto.</div>` : '';
-    return `<div class="prox ${f===0?'lleno':''}"><div class="cuando">${reto?'⚔️ Reto · ':''}${esc(fechaProx(p.cuando))}${p.sitio?' · '+esc(p.sitio):''}</div>
+    return `<div class="prox ${f===0?'lleno':''}"><div class="cuando">${reto?'⚔️ Reto · ':''}${esc(fechaProx(p.cuando))}${p.sitio?' · '+esc(p.sitio):''}</div><div class="sub oculto" data-tiempo="${esc(p.id)}" style="margin-top:2px"></div>
       ${quien}${(p.espera||[]).length && !reto ? `<div class="sub" style="margin-top:3px">🕐 De reserva: ${esc(listaNombres(p.espera))}. Si alguien se sale, entra el primero y le llega un aviso.</div>` : ''}${par && !espera ? htmlPorra(p, pasado) : ''}${nota}
       ${acc?`<div class="acciones">${acc}</div>`:''}</div>`; }).join('')+'</div>';
   $('proxCard').innerHTML=h;
+  rellenarTiempo();
   if($('btnOrganizar')) $('btnOrganizar').onclick=abrirOrganizar;
 }
 /** La porra de un próximo con parejas: abierta hasta la hora del partido. */
@@ -1781,7 +1802,7 @@ function pintarCronica(){
   } else { caja(575,120); x.fillStyle='#fff'; x.font=`400 32px ${G}`; x.fillText('Este mes todavía no hay premios.',90,645); }
   x.fillStyle='rgba(255,255,255,.6)'; x.font=`400 26px ${G}`; x.fillText(DEMO?'Modo demo · nombres de ejemplo':'Apunta tus partidos en la app',70,H-55);
   $('cronicaImg').src=c.toDataURL('image/png');
-  pintarMeses(); pintarResumenMes();
+  pintarMeses(); pintarResumenMes(); pintarInformeTemp();
   pintarFoto();
 }
 /* ---- resumen del mes (03-12-2026, idea de Rivals): imagen para el grupo cuando se cierran los premios ---- */
@@ -1858,6 +1879,200 @@ $('btnCompartirMes').onclick=()=>{
   });
 };
 function rr(x,a,b,w,h,r){x.beginPath();x.moveTo(a+r,b);x.arcTo(a+w,b,a+w,b+h,r);x.arcTo(a+w,b+h,a,b+h,r);x.arcTo(a,b+h,a,b,r);x.arcTo(a,b,a+w,b,r);x.closePath();}
+/* ============ MEJORAS 2 (25-12-2026) ============ */
+/* El tiempo del partido (Open-Meteo, sin claves). Coordenadas aproximadas de cada sitio. */
+const SITIOS_GEO=[[/brunete/i,40.413,-3.975],[/g24|arroyomolinos/i,40.272,-3.915],[/santiago/i,40.447,-4.003],[/isidro/i,40.446,-4.000],[/ca[ñn]ada|fitup/i,40.452,-4.008]];
+const geoDe = s => { const x=SITIOS_GEO.find(([r])=>r.test(s||'')); return x ? [x[1],x[2]] : [40.446,-4.004]; };
+const TIEMPO={};
+function prevision(lat,lon){
+  const k=lat+','+lon, c=TIEMPO[k];
+  if(c && c.datos && Date.now()-c.t<3600e3) return Promise.resolve(c.datos);
+  if(c && c.prom) return c.prom;
+  if(c && c.fallo && Date.now()-c.t<600e3) return Promise.resolve(null);
+  const prom=fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m&timezone=Europe%2FMadrid&forecast_days=16`)
+    .then(r=>r.ok?r.json():null).then(j=>{ const d=j&&j.hourly; TIEMPO[k]=d?{t:Date.now(),datos:d}:{t:Date.now(),fallo:true}; return d||null; })
+    .catch(()=>{ TIEMPO[k]={t:Date.now(),fallo:true}; return null; });
+  TIEMPO[k]={prom}; return prom;
+}
+const icoTiempo = c => c===0?'☀️':c<=2?'🌤️':c===3?'☁️':c<=48?'🌫️':c<=57?'🌦️':c<=67?'🌧️':c<=77?'🌨️':c<=82?'🌧️':c<=86?'🌨️':'⛈️';
+function rellenarTiempo(){
+  if(DEMO) return;
+  document.querySelectorAll('[data-tiempo]').forEach(el=>{
+    const p=(E.proximos||[]).find(x=>x.id===el.dataset.tiempo); if(!p) return;
+    const ts=new Date(p.cuando).getTime(); if(ts<Date.now()-3600e3 || ts>Date.now()+15*864e5) return;
+    const [la,lo]=geoDe(p.sitio);
+    prevision(la,lo).then(h=>{ if(!h || !el.isConnected) return;
+      const i=(h.time||[]).indexOf(String(p.cuando).slice(0,13)+':00'); if(i<0) return;
+      const pr=h.precipitation_probability[i];
+      el.textContent=`${icoTiempo(h.weather_code[i])} ${Math.round(h.temperature_2m[i])} °C · 💧 ${pr==null?'–':pr} % de lluvia · 💨 ${Math.round(h.wind_speed_10m[i])} km/h${pr>=50?' · ¡ojo, puede llover!':''}`;
+      el.classList.remove('oculto'); });
+  });
+}
+
+/* Calendario automático: suscripción a los partidos (los míos o todos) */
+let calTodos=false;
+const urlCal = (https) => SCRIPT_URL.replace(/^https:/, https?'https:':'webcal:')+`?cal=${encodeURIComponent(calTodos?'todos':E.yo)}&c=${encodeURIComponent(E.codigo||'')}`;
+function htmlCalendario(){
+  if(DEMO || !E.codigo) return '';
+  return `<div class="card"><h2>📅 Calendario automático</h2>
+    <p class="sub" style="margin:-4px 0 8px">Suscríbete una vez y los partidos aparecen solos en el calendario de tu móvil, con los cambios de hora y sitio. Te avisa 2 horas antes.</p>
+    <div class="chips" style="margin-bottom:8px"><button type="button" class="chip ${calTodos?'':'a'}" data-calq="0">Solo mis partidos</button><button type="button" class="chip ${calTodos?'a':''}" data-calq="1">Todos los de la liga</button></div>
+    <div class="acciones"><a class="btn peq" href="${esc(urlCal(false))}">🍎 iPhone / Mac</a>
+    <a class="btn sec peq" href="https://calendar.google.com/calendar/r?cid=${encodeURIComponent(urlCal(false))}" target="_blank" rel="noopener">📆 Google Calendar</a>
+    <button type="button" class="btn sec peq" data-calcopia>📋 Copiar enlace</button></div>
+    <p class="sub" style="margin:8px 0 0">En Android: toca «Google Calendar» (se abre en el navegador), acepta y el calendario aparecerá en la app de Calendar. Los cambios pueden tardar unas horas en verse: depende del calendario.</p></div>`;
+}
+document.addEventListener('click',ev=>{
+  const q=ev.target.closest('[data-calq]'); if(q){ calTodos=q.dataset.calq==='1'; pintarFicha(); return; }
+  if(ev.target.closest('[data-calcopia]')){ const u=urlCal(true);
+    (navigator.clipboard ? navigator.clipboard.writeText(u) : Promise.reject()).then(()=>toast('Enlace copiado: pégalo en tu calendario como «suscripción por URL».'), ()=>toast(u)); }
+});
+
+/* Panel del administrador */
+function pintarAdmin(){
+  if(!esAdmin(E.yo)){ ver('ranking'); return; }
+  const c=E.cfg||{}, js=E.jugadores||[];
+  const fijos=(c.sitiosFijos&&c.sitiosFijos.length?c.sitiosFijos:(E.sitios||[]));
+  const filas=js.map(j=>{ const adm=esAdmin(j.id), act=j.activo!==false;
+    return `<div class="admFila ${act?'':'baja'}"><div class="nom">${esc(j.n)}${adm?'<span class="tag">⭐ admin</span>':''}${!act?'<span class="tag">de baja</span>':''}${j.id===E.yo?'<span class="tag">tú</span>':''}<small>${j.pin?'Tiene PIN':'Todavía sin PIN'}${j.lesion?' · 🩹 lesionado':''}</small></div>
+      <div class="acciones"><button class="btn sec peq" data-adm="renombrar" data-id="${esc(j.id)}">✏️ Nombre</button>
+      ${j.pin?`<button class="btn sec peq" data-adm="pin" data-id="${esc(j.id)}">🔑 Borrar PIN</button>`:''}
+      ${j.id!==E.yo?`<button class="btn sec peq" data-adm="activo" data-id="${esc(j.id)}">${act?'⏸️ Dar de baja':'▶️ Volver a dar de alta'}</button>`:''}
+      ${j.id!==E.yo||(E.admins||[]).length>1?`<button class="btn sec peq" data-adm="admin" data-id="${esc(j.id)}">${adm?'Quitar admin':'⭐ Hacer admin'}</button>`:''}</div></div>`; }).join('');
+  $('adminCont').innerHTML=`
+    <div class="card"><h2>🛠️ Panel del administrador</h2><p class="sub" style="margin:-4px 0 0">Solo lo ve${(E.admins||[]).length>1?'n los administradores':'s tú'}. Lo que cambies aquí se guarda al momento.</p></div>
+    <div class="card"><h2>👥 Jugadores · ${js.filter(j=>j.activo!==false).length} activos</h2>
+      <div class="filaIn" style="margin-bottom:8px"><input type="text" id="admNuevo" maxlength="20" placeholder="Nuevo jugador, p. ej. Nico T."><button class="btn peq" id="btnAdmNuevo">＋ Añadir</button></div>
+      <p class="sub" style="margin:0 0 6px">«Borrar PIN» es para quien lo ha olvidado: al entrar se pone uno nuevo y no pierde nada. «Dar de baja» lo quita de las listas sin borrar sus partidos.</p>
+      ${filas}</div>
+    <div class="card"><h2>🏆 Temporada</h2>
+      <label class="sub" style="display:block">Nombre<br><input type="text" id="admTNom" maxlength="40" value="${esc(c.temporada||'')}" style="width:100%"></label>
+      <div class="filaIn" style="margin-top:8px"><label class="sub">Empieza<br><input type="date" id="admTIni" value="${esc(c.inicio||'')}"></label><label class="sub">Acaba<br><input type="date" id="admTFin" value="${esc(c.fin||'')}"></label></div>
+      <p class="sub" style="margin:8px 0 0">El día después de que acabe, la app la cierra sola: el campeón y los trofeos quedan en la vitrina y empieza otra con todos a 1000.${(c.pasadas||[]).length?' Ya cerradas: '+c.pasadas.map(x=>esc(x.nombre)).join(', ')+'.':''}</p>
+      <button class="btn full" id="btnAdmTemp" style="margin-top:10px">Guardar la temporada</button></div>
+    <div class="card"><h2>🥇 Divisiones</h2>
+      <p class="sub" style="margin:-4px 0 8px">La clasificación se parte en Primera y Segunda. El día 1 de cada mes bajan los últimos de Primera y suben los primeros de Segunda. Los puntos no cambian.</p>
+      <div class="chips" id="admDiv"><button type="button" class="chip ${c.divisiones?'a':''}" data-div="1">Encendidas</button><button type="button" class="chip ${c.divisiones?'':'a'}" data-div="0">Apagadas</button></div>
+      <label class="sub" style="display:block;margin-top:8px">Cuántos suben y bajan cada mes <select id="admSuben">${[1,2,3].map(n=>`<option ${n===(+c.divSuben||2)?'selected':''}>${n}</option>`).join('')}</select></label>
+      <button class="btn full" id="btnAdmDiv" style="margin-top:10px">Guardar</button></div>
+    <div class="card"><h2>📍 Sitios fijos</h2>
+      <p class="sub" style="margin:-4px 0 8px">Los que salen siempre al organizar. Uno por línea.</p>
+      <textarea id="admSitios" rows="6">${esc(fijos.join('\n'))}</textarea>
+      <button class="btn full" id="btnAdmSitios" style="margin-top:10px">Guardar los sitios</button></div>`;
+  const adm=(q,msg)=>enviar(Object.assign({accion:'admin',por:E.yo},q), ()=>{}, msg);
+  $('btnAdmNuevo').onclick=()=>{ const n=$('admNuevo').value.trim(); if(n.length<2){ toast('Escribe el nombre'); return; } adm({que:'alta',nombre:n}, `${n} ya está en la liga 🎾 Al entrar, que toque su nombre y se ponga su PIN.`); };
+  $('btnAdmTemp').onclick=()=>{ const nombre=$('admTNom').value.trim(), inicio=$('admTIni').value, fin=$('admTFin').value;
+    if(nombre.length<2 || !inicio || !fin){ toast('Pon nombre, inicio y fin'); return; } if(fin<=inicio){ toast('El fin tiene que ser después del inicio'); return; }
+    adm({que:'temporada',nombre,inicio,fin}, 'Temporada guardada 🏆'); };
+  let divOn=!!c.divisiones;
+  $('admDiv').onclick=ev=>{ const b=ev.target.closest('[data-div]'); if(!b) return; divOn=b.dataset.div==='1'; $('admDiv').querySelectorAll('[data-div]').forEach(x=>x.classList.toggle('a',(x.dataset.div==='1')===divOn)); };
+  $('btnAdmDiv').onclick=()=>adm({que:'divisiones',on:divOn,suben:+$('admSuben').value}, divOn?'Divisiones encendidas 🥇 Ya salen en la clasificación.':'Divisiones apagadas.');
+  $('btnAdmSitios').onclick=()=>{ const lista=$('admSitios').value.split('\n').map(x=>x.trim()).filter(Boolean); if(!lista.length){ toast('Pon al menos un sitio'); return; } adm({que:'sitios',lista}, 'Sitios guardados 📍'); };
+  $('adminCont').querySelectorAll('[data-adm]').forEach(b=>b.onclick=()=>{
+    const j=js.find(x=>x.id===b.dataset.id); if(!j) return; const que=b.dataset.adm;
+    if(que==='renombrar'){ abrirRenombrar(j); return; }
+    if(!b.dataset.seguro){ b.dataset.seguro='1'; b.textContent='¿Seguro? Toca otra vez'; return; }
+    b.disabled=true;
+    if(que==='pin') adm({que:'pin',id:j.id}, `PIN de ${j.n} borrado 🔑 Al entrar se pondrá uno nuevo.`);
+    if(que==='activo') adm({que:'activo',id:j.id,activo:j.activo===false}, j.activo===false?`${j.n} vuelve a estar en la liga.`:`${j.n} queda de baja. Sus partidos se quedan.`);
+    if(que==='admin') adm({que:'admin',id:j.id,admin:!esAdmin(j.id)}, esAdmin(j.id)?`${j.n} ya no es administrador.`:`${j.n} ahora también es administrador ⭐`);
+  });
+}
+function abrirRenombrar(j){
+  abiertoP='renombrar';
+  $('hojaPCaja').innerHTML=`<div class="tit"><h2>✏️ Cambiar el nombre</h2><button class="cerrar" data-cerrarP aria-label="Cerrar">✕</button></div>
+    <p class="sub" style="margin-top:0">Ahora: <b>${esc(j.n)}</b>. Sus partidos, puntos y PIN no cambian.</p>
+    <div class="fila2" style="margin-top:0"><input type="text" id="renNombre" maxlength="20" value="${esc(j.n)}" style="flex:1"></div>
+    <button class="btn" id="btnRen" style="width:100%;margin-top:12px">Guardar</button>`;
+  $('hojaP').classList.remove('oculto');
+  $('btnRen').onclick=async()=>{ const n=$('renNombre').value.trim(); if(n.length<2||n===j.n){ cerrarPartido(); return; }
+    $('btnRen').disabled=true;
+    const ok=await enviar({accion:'admin',que:'renombrar',id:j.id,nombre:n,por:E.yo}, ()=>{}, `Ahora se llama ${n} ✏️`);
+    if(ok) cerrarPartido(); else if($('btnRen')) $('btnRen').disabled=false; };
+}
+
+/* Informe de la temporada (imagen para compartir) */
+function temporadasLista(){
+  const l=[{nombre:TEMPORADA.nombre, ini:TEMPORADA.ini, fin:TEMPORADA.fin, actual:true}];
+  ((E.cfg||{}).pasadas||[]).slice().reverse().forEach(x=>{ if(x && x.inicio && x.fin) l.push({nombre:x.nombre||'Temporada', ini:x.inicio, fin:x.fin}); });
+  return l;
+}
+function datosTemporada(T){
+  const guarda=TEMPORADA; TEMPORADA={nombre:T.nombre, ini:T.ini, fin:T.fin};
+  try{
+    const {R,ms}=calcular(), S=estadisticas(ms), jug=new Set();
+    ms.forEach(m=>[...m.a,...m.b].forEach(p=>jug.add(p)));
+    const top=orden(R,ms).filter(p=>jug.has(p) && NOMBRE[p] && !esInvitado(p)).slice(0,3);
+    const masPj=Object.keys(S).filter(p=>S[p].pj && NOMBRE[p]).sort((a,b)=>S[b].pj-S[a].pj)[0];
+    const cur={}, best={}, P={};
+    ms.filter(m=>!empate(m)).forEach(m=>{ const w=ganador(m);
+      [[m.a,w===0],[m.b,w===1]].forEach(([eq,g])=>{ eq.forEach(p=>{ cur[p]=g?(cur[p]||0)+1:0; if(cur[p]>(best[p]||0)) best[p]=cur[p]; });
+        if(eq.some(esInvitado)) return; const k=eq.slice().sort().join('|'); const o=P[k]||(P[k]={eq:eq.slice(),pj:0,pg:0}); o.pj++; if(g) o.pg++; }); });
+    const racha=Object.entries(best).filter(([p])=>NOMBRE[p]).sort((a,b)=>b[1]-a[1])[0];
+    const pareja=Object.values(P).filter(o=>o.pj>=3).sort((a,b)=>(b.pg/b.pj-a.pg/a.pj)||(b.pj-a.pj))[0];
+    const cuenta={}; historialPremios().forEach(h=>h.premios.forEach(x=>x.quien.forEach(p=>{ cuenta[p]=(cuenta[p]||0)+1; })));
+    const trof=Object.entries(cuenta).filter(([p])=>NOMBRE[p]).sort((a,b)=>b[1]-a[1])[0];
+    const del=ms.filter(m=>!m.inacabado && !m.pts && (m.sets||[]).length).sort((x,y)=>{ const gx=juegos(x), gy=juegos(y);
+      return Math.abs(gx[0]-gx[1])-Math.abs(gy[0]-gy[1]) || (gy[0]+gy[1])-(gx[0]+gx[1]); })[0];
+    return {T, R, top, partidos:ms.length, jugadores:jug.size, masPj:masPj?[masPj,S[masPj].pj]:null, racha:racha&&racha[1]>=2?racha:null, pareja, trof, del};
+  } finally { TEMPORADA=guarda; }
+}
+function pintarInformeTemp(){
+  const sel=$('tempInforme'); if(!sel) return;
+  const L=temporadasLista(), antes=sel.value;
+  sel.innerHTML=L.map((x,i)=>`<option value="${i}">${esc(x.nombre)}${x.actual?' (en curso)':''}</option>`).join('');
+  if(antes && +antes<L.length) sel.value=antes;
+  dibujarInforme(L[+sel.value||0]);
+}
+$('tempInforme').addEventListener('change',()=>dibujarInforme(temporadasLista()[+$('tempInforme').value||0]));
+function dibujarInforme(T){
+  const D=datosTemporada(T), c=$('lienzoTemp'), x=c.getContext('2d'), W=1080, H=1350;
+  const F='"Poppins",Helvetica,Arial,sans-serif', G='"Poppins",-apple-system,Helvetica,Arial,sans-serif';
+  const fC=f=>new Date(f+'T12:00:00').toLocaleDateString('es-ES',{day:'numeric',month:'short',year:'numeric'});
+  x.textAlign='left'; x.fillStyle='#111111'; x.fillRect(0,0,W,H);
+  x.fillStyle='#1c1c1c'; x.beginPath(); x.arc(W-80,120,260,0,Math.PI*2); x.fill();
+  x.fillStyle='#ab927c'; x.beginPath(); x.arc(W-150,150,62,0,Math.PI*2); x.fill();
+  x.fillStyle='#ab927c'; x.font=`800 34px ${F}`; x.fillText('EL INFORME DE LA TEMPORADA'+(T.actual?' (EN CURSO)':''),70,110,W-330);
+  x.fillStyle='#fff'; x.font=`800 64px ${F}`; x.fillText(LIGA,70,185,W-300);
+  x.font=`600 34px ${G}`; x.fillText(T.nombre,70,240,W-300);
+  x.font=`400 28px ${G}`; x.fillStyle='rgba(255,255,255,.75)';
+  x.fillText(`${fC(T.ini)} – ${fC(T.fin)} · ${D.partidos} partido${D.partidos===1?'':'s'} · ${D.jugadores} jugador${D.jugadores===1?'':'es'}`,70,285,W-140);
+  const caja=(y,h)=>{x.fillStyle='rgba(255,255,255,.09)'; rr(x,50,y,W-100,h,28); x.fill();};
+  const rotulo=(txt,y)=>{ x.fillStyle='#ab927c'; x.font=`800 30px ${F}`; x.fillText(txt,90,y,W-180); };
+  let y=320;
+  caja(y,220); rotulo(T.actual?'👑 VA LÍDER':'👑 CAMPEÓN',y+52);
+  if(D.top[0]){ x.fillStyle='#fff'; x.font=`800 80px ${F}`; x.fillText(nom(D.top[0]),90,y+145,W-380); x.font=`800 64px ${F}`; x.textAlign='right'; x.fillText(D.R[D.top[0]],W-90,y+145); x.textAlign='left';
+    x.font=`400 26px ${G}`; x.fillStyle='rgba(255,255,255,.7)'; x.fillText('puntos',W-200,y+185); }
+  else { x.fillStyle='#fff'; x.font=`400 34px ${G}`; x.fillText('Todavía no hay partidos.',90,y+140); }
+  y+=244;
+  if(D.top.length>1){ caja(y,70+(D.top.length-1)*62); rotulo('EL PODIO',y+48);
+    D.top.slice(1).forEach((p,i)=>{ const yy=y+108+i*62; x.fillStyle='#fff'; x.font=`40px ${G}`; x.fillText(i?'🥉':'🥈',90,yy);
+      x.font=`700 44px ${F}`; x.fillText(nom(p),160,yy,W-420); x.font=`800 44px ${F}`; x.textAlign='right'; x.fillText(D.R[p],W-90,yy); x.textAlign='left'; });
+    y+=70+(D.top.length-1)*62+24; }
+  const rec=[];
+  if(D.masPj) rec.push(['🔁 MÁS PARTIDOS', `${nom(D.masPj[0])} · ${D.masPj[1]}`]);
+  if(D.racha) rec.push(['🔥 MEJOR RACHA', `${nom(D.racha[0])} · ${D.racha[1]} victorias seguidas`]);
+  if(D.pareja) rec.push(['🤝 MEJOR PAREJA', `${listaNombres(D.pareja.eq)} · ${D.pareja.pg} de ${D.pareja.pj}`]);
+  if(D.trof) rec.push(['🏆 MÁS TROFEOS', `${nom(D.trof[0])} · ${D.trof[1]}`]);
+  if(D.del) rec.push(['⚔️ EL PARTIDO MÁS APRETADO', `${listaNombres(D.del.a)} – ${listaNombres(D.del.b)} · ${marcador(D.del)}`]);
+  const caben=Math.max(0,Math.min(rec.length,Math.floor((H-110-y-70)/84)));
+  if(caben){ caja(y,70+caben*84); rotulo('LOS RÉCORDS',y+50);
+    rec.slice(0,caben).forEach(([t,v],i)=>{ const yy=y+100+i*84; x.fillStyle='rgba(255,255,255,.75)'; x.font=`600 24px ${G}`; x.fillText(t,90,yy);
+      x.fillStyle='#fff'; x.font=`700 36px ${F}`; x.fillText(v,90,yy+40,W-180); }); }
+  x.fillStyle='rgba(255,255,255,.6)'; x.font=`400 26px ${G}`; x.fillText(DEMO?'Modo demo · nombres de ejemplo':'Apunta tus partidos en la app',70,H-45);
+  $('informeImg').src=c.toDataURL('image/png');
+}
+$('btnCompartirTemp').onclick=()=>{
+  const T=temporadasLista()[+$('tempInforme').value||0], nombre='informe-'+String(T.nombre).toLowerCase().replace(/[^a-z0-9áéíóúñ]+/g,'-')+'.png';
+  $('lienzoTemp').toBlob(async b=>{
+    try{ const file=new File([b],nombre,{type:'image/png'});
+      if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file], text:'📊 El informe de la temporada'}); return; } }
+    catch(e){ if(e && e.name==='AbortError') return; }
+    try{ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=nombre; a.click(); }catch(e){}
+    $('tempNota').textContent='Se ha descargado la imagen. Si no, mantén el dedo sobre ella y elige Guardar.';
+  });
+};
+
 $('btnCompartir').onclick=()=>{
   $('lienzo').toBlob(async b=>{
     try{
@@ -2704,6 +2919,8 @@ function pintarFicha(){
       <input type="file" id="inCara" accept="image/*" class="oculto"><p class="sub" id="caraNota" style="margin:6px 0 0"></p>`:''}</div>
     ${soy && avisosDisponibles() ? '<div class="card"><h2>🔔 Avisos en este móvil</h2><div id="avisosCont"></div></div>' : ''}
     ${soy ? htmlParte(p) : ''}
+    ${soy ? htmlCalendario() : ''}
+    ${soy && esAdmin(p) ? '<div class="card"><h2>🛠️ Administración</h2><p class="sub" style="margin:-4px 0 10px">Jugadores, PIN, temporada, divisiones y sitios. Solo lo ves tú.</p><button class="btn full" data-ir="admin">Abrir el panel del administrador</button></div>' : ''}
     <div class="card"><h2>📊 Esta temporada</h2><div class="stats">
       ${est(S.pj,'partidos')}${est(S.pg,'ganados')}${est(per,'perdidos')}${est(S.pj?Math.round(S.pg/S.pj*100)+'%':'–','victorias')}
       ${est(sf+'-'+sc,'sets')}${est(jf+'-'+jc,'juegos')}${est(S.racha>0?'🔥'+S.racha:S.racha<0?'🥶'+(-S.racha):'–','racha')}${est(mejor||'–','mejor racha')}${est(SEM.ahora||'–','semanas seguidas')}${est(SEM.max||'–','récord de semanas')}
@@ -2839,7 +3056,7 @@ document.addEventListener('click',ev=>{ const b=ev.target.closest('[data-ir]'); 
 
 function ver(v){ if(v!=='apuntar') apProximo=null; vista=v; document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('oculto',s.id!=='v-'+v));
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v===v)); pintarVista(); window.scrollTo(0,0); }
-function pintarVista(){ ({ranking:pintarRanking,apuntar:pintarApuntar,piques:pintarPiques,cronica:pintarCronica,americano:pintarAmericano,torneo:pintarTorneo,vitrina:pintarVitrina,ficha:pintarFicha})[vista](); }
+function pintarVista(){ ({ranking:pintarRanking,apuntar:pintarApuntar,piques:pintarPiques,cronica:pintarCronica,americano:pintarAmericano,torneo:pintarTorneo,vitrina:pintarVitrina,ficha:pintarFicha,admin:pintarAdmin})[vista](); }
 function pintarTodo(){ pintarCabecera(); pintarVista(); }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>ver(b.dataset.v));
 $('btnActualizar').onclick=()=>sincronizar(true);
