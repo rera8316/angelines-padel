@@ -291,6 +291,7 @@ header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px))
       <div class="card oculto" id="avisosCard"></div>
       <div class="card oculto" id="pendientesCard"></div>
       <div class="card oculto" id="cuentasCard"></div>
+      <div class="card oculto" id="masterCard"></div>
       <div class="card oculto" id="mvpCard"></div>
       <div class="card">
         <h2>🏆 Clasificación</h2>
@@ -870,6 +871,8 @@ function pintarParejasRank(){
 function historialTodo(){
   const pas=((E.cfg||{}).pasadas||[]).filter(x=>x && x.inicio && x.fin), guarda=TEMPORADA, out=historialPremios();
   pas.forEach(x=>{ try{ TEMPORADA={nombre:x.nombre||'Temporada', ini:x.inicio, fin:x.fin}; out.push(...historialPremios()); } finally{ TEMPORADA=guarda; } });
+  ((E.cfg||{}).masters||[]).forEach(m=>{ if((m.ganador||[]).length) out.push({tipo:'master', desde:new Date(m.fin+'T23:59:59').getTime()+1, nombre:'Máster · '+m.temporada,
+    premios:[{k:'master', ico:'🏆', tit:'Campeón del Máster', quien:m.ganador, det:`Ganó el Máster de los ${m.jugadores.length} primeros de la ${m.temporada}`}], partidos:0}); });
   return out.sort((x,y)=>y.desde-x.desde);
 }
 
@@ -955,6 +958,7 @@ function pintarRanking(){
   pintarDisp();
   pintarCuentas();
   pintarMvpCard();
+  pintarMaster();
   pintarInstalar();
   const hace7=Date.now()-7*864e5;
   const {R,ms,delta,n}=calcular(); const ord=orden(R,ms);
@@ -1101,6 +1105,35 @@ function htmlPorQue(m){
   t+=`<b>${m.inacabado?4:5}. Extra por pocos partidos</b> (×1,6 en los 5 primeros, ×1,3 del 6.º al 10.º) y redondeo:<br>`;
   t+=[...m.a,...m.b].map(p=>`${esc(nom(p))}: ${n2(Math.abs(d.base))} × ${n2(d.fi[p])} = <b>${c[p]>0?'+':''}${c[p]}</b> <span style="opacity:.7">(llevaba ${d.pj[p]} partido${d.pj[p]===1?'':'s'})</span>`).join('<br>');
   return caja(t);
+}
+/* ============ MÁSTER DE FIN DE TEMPORADA (01-01-2027) ============ */
+function pintarMaster(){
+  const c=$('masterCard'); if(!c) return;
+  const L=(E.cfg||{}).masters||[], i=L.length-1, m=L[i];
+  const reciente = m && (!(m.ganador||[]).length || Date.now()-new Date(m.fin+'T12:00:00').getTime() < 45*DIA);
+  c.classList.toggle('oculto',!reciente); if(!reciente){ c.innerHTML=''; return; }
+  const g=m.ganador||[], adm=esAdmin(E.yo);
+  c.innerHTML=`<h2>🏆 Máster · ${esc(m.temporada)}</h2>
+    ${g.length ? `<p style="margin:0 0 8px;font-size:18px">👑 Campeón${g.length>1?'es':''}: <b>${esc(listaNombres(g))}</b></p>` : `<p class="sub" style="margin:-4px 0 8px">Los ${m.jugadores.length} primeros de la temporada se juegan el título. Formato recomendado: <b>americano</b> entre los ${m.jugadores.length} (todos juegan con todos y gana quien más juegos sume).</p>`}
+    ${m.jugadores.map((x,k)=>`<div class="fila ${x.id===E.yo?'soy':''}" data-ficha="${esc(x.id)}"><div class="pos ${k<3?'p'+(k+1):''}">${k+1}</div>${avatar(x.id)}<div class="nom">${esc(nom(x.id))}${g.includes(x.id)?' 👑':''}</div><div class="elo">${x.pts}</div><div class="mov"></div></div>`).join('')}
+    ${!g.length && adm ? `<div class="acciones" style="margin-top:10px"><button class="btn peq" id="btnConvMaster">📅 Convocar el Máster</button></div>
+      <p class="sub" style="margin:10px 0 4px">Cuando se juegue, toca quién ganó (uno, o dos si fue por parejas):</p><div class="chips" id="masterGan">${m.jugadores.map(x=>`<button type="button" class="chip" data-mg="${esc(x.id)}">${esc(nom(x.id))}</button>`).join('')}</div>
+      <button class="btn full" id="btnMasterGan" style="margin-top:8px">🏆 Guardar el campeón</button>` : ''}
+    ${!g.length && !adm ? `<p class="sub" style="margin:8px 0 0">${esc(nombreAdmin())} lo convocará en la app.</p>` : ''}`;
+  if(!g.length && adm){
+    let sel=[];
+    $('masterGan').onclick=ev=>{ const b=ev.target.closest('[data-mg]'); if(!b) return; const x=b.dataset.mg;
+      sel = sel.includes(x) ? sel.filter(y=>y!==x) : sel.concat([x]).slice(-2);
+      $('masterGan').querySelectorAll('[data-mg]').forEach(y=>y.classList.toggle('a',sel.includes(y.dataset.mg))); };
+    $('btnMasterGan').onclick=()=>{ if(!sel.length){ toast('Toca quién ganó'); return; }
+      enviar({accion:'master',i,ganador:sel,por:E.yo}, ()=>{}, `🏆 ${listaNombres(sel)}, campeón del Máster. Ya está en la vitrina.`); };
+    $('btnConvMaster').onclick=()=>{ abrirOrganizar();
+      const q=$('proxTipo') && $('proxTipo').querySelector('[data-tipo="quedada"]'); if(q) q.click();
+      if($('proxTitulo')) $('proxTitulo').value=('🏆 Máster '+m.temporada).slice(0,40);
+      const ids=m.jugadores.map(x=>x.id);
+      if(!ids.includes(E.yo)){ const yo=document.querySelector(`#proxChips [data-pj="${E.yo}"]`); if(yo) yo.click(); }
+      ids.forEach(id=>{ if(id!==E.yo){ const b=document.querySelector(`#proxChips [data-pj="${id}"]`); if(b && !b.classList.contains('a')) b.click(); } }); };
+  }
 }
 /* ============ JUGADOR DEL PARTIDO y GRÁFICA (01-01-2027) ============ */
 const puedeVotar = (m,p) => !!p && m.estado==='ok' && !m.amistoso && [...m.a,...m.b].includes(p) && Date.now()-t(m.fecha) < 7*DIA;
@@ -2026,7 +2059,7 @@ function pintarAdmin(){
     <div class="card"><h2>🏆 Temporada</h2>
       <label class="sub" style="display:block">Nombre<br><input type="text" id="admTNom" maxlength="40" value="${esc(c.temporada||'')}" style="width:100%"></label>
       <div class="filaIn" style="margin-top:8px"><label class="sub">Empieza<br><input type="date" id="admTIni" value="${esc(c.inicio||'')}"></label><label class="sub">Acaba<br><input type="date" id="admTFin" value="${esc(c.fin||'')}"></label></div>
-      <p class="sub" style="margin:8px 0 0">El día después de que acabe, la app la cierra sola: el campeón y los trofeos quedan en la vitrina y empieza otra con todos a 1000.${(c.pasadas||[]).length?' Ya cerradas: '+c.pasadas.map(x=>esc(x.nombre)).join(', ')+'.':''}</p>
+      <p class="sub" style="margin:8px 0 0">El día después de que acabe, la app la cierra sola: el campeón y los trofeos quedan en la vitrina, los 8 primeros van al Máster y empieza la siguiente del calendario (☀️ Verano 1 jul–31 ago · 🍂 Otoño-invierno 1 sep–31 ene · 🌸 Primavera 1 feb–30 jun) con todos a 1000.${(c.pasadas||[]).length?' Ya cerradas: '+c.pasadas.map(x=>esc(x.nombre)).join(', ')+'.':''}</p>
       <button class="btn full" id="btnAdmTemp" style="margin-top:10px">Guardar la temporada</button></div>
     <div class="card"><h2>🥇 Divisiones</h2>
       <p class="sub" style="margin:-4px 0 8px">La clasificación se parte en Primera y Segunda. El día 1 de cada mes bajan los últimos de Primera y suben los primeros de Segunda. Los puntos no cambian.</p>

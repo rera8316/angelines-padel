@@ -168,7 +168,7 @@ function estado_() {
     ok: true,
     cfg: { liga: cfg.liga || LIGA_INICIAL, temporada: cfg.temporada || 'Temporada', inicio: cfg.inicio, fin: cfg.fin,
       divisiones: SI_(cfg.divisiones || ''), divSuben: Math.max(1, Math.min(5, +cfg.divSuben || 2)), divInicio: cfg.divInicio || '',
-      pasadas: listaJSON_(cfg.temporadasPasadas), sitiosFijos: partirLista_(cfg.sitiosFijos) },
+      pasadas: listaJSON_(cfg.temporadasPasadas), sitiosFijos: partirLista_(cfg.sitiosFijos), masters: listaJSON_(cfg.masters) },
     jugadores: js.map(j => ({ id: j.id, n: j.n, activo: j.activo, pin: !!j.pinHash, lesion: j.lesion || undefined })),
     admins: js.filter(j => j.admin).map(j => j.id),
     partidos: leerTabla_('Partidos', 6),
@@ -223,6 +223,7 @@ const ACCIONES = {
   borrarGasto: borrarGasto_,
   admin: admin_,
   votarMvp: votarMvp_,
+  master: master_,
   resumenPrueba: (q, yo) => { if (!yo.admin) throw new Error('Solo el administrador'); return { soloEsto: { texto: resumenSemanal_(yo.id) } }; }
 };
 
@@ -950,6 +951,8 @@ function tareaRecordatorios() {
       }
     });
     if (cambia) guardarProximos_(pr);
+    const cfgM = leerConfig_();
+    if (cfgM.temporada === 'Temporada de invierno' && cfgM.inicio === '2026-12-15' && !cfgM.renombrada2627) { ponerConfig_('temporada', 'Temporada 2026-2027'); ponerConfig_('renombrada2627', 'SI'); }
     const tz = Session.getScriptTimeZone(), ya = new Date();
     if (Utilities.formatDate(ya, tz, 'u') === '1' && +Utilities.formatDate(ya, tz, 'HH') >= 10 && leerConfig_().resumenLunes !== hoyISO_()) {
       ponerConfig_('resumenLunes', hoyISO_());
@@ -976,24 +979,63 @@ function copiaSeguridad_() {
   fs.sort((a, b) => b.getDateCreated() - a.getDateCreated()).slice(8).forEach(f => f.setTrashed(true));
 }
 /** El día después del fin de temporada: se guarda la que acaba (con sus trofeos) y empieza otra de la misma duración, todos a 1000. */
+/** Temporadas fijas por calendario (01-01-2027): ☀️ Verano (1 jul – 31 ago), 🍂 Otoño-invierno (1 sep – 31 ene)
+    y 🌸 Primavera (1 feb – 30 jun). Devuelve la que empieza en la fecha dada (si queda muy corta, se junta con la siguiente). */
+function siguienteTemporada_(iniISO) {
+  const y = +iniISO.slice(0, 4), m = +iniISO.slice(5, 7);
+  const tramo = (yy, mm) => mm >= 7 && mm <= 8 ? { nombre: 'Verano ' + yy, fin: yy + '-08-31' }
+    : mm >= 9 ? { nombre: 'Otoño-invierno ' + yy + '-' + String(yy + 1).slice(2), fin: (yy + 1) + '-01-31' }
+    : mm === 1 ? { nombre: 'Otoño-invierno ' + (yy - 1) + '-' + String(yy).slice(2), fin: yy + '-01-31' }
+    : { nombre: 'Primavera ' + yy, fin: yy + '-06-30' };
+  let t = tramo(y, m);
+  const dias = (new Date(t.fin + 'T12:00:00') - new Date(iniISO + 'T12:00:00')) / 864e5;
+  if (dias < 21) { const d = new Date(t.fin + 'T12:00:00'); d.setDate(d.getDate() + 1); t = { ...tramo(d.getFullYear(), d.getMonth() + 1) }; }
+  return { nombre: t.nombre, inicio: iniISO, fin: t.fin };
+}
+/** Los 8 primeros de una temporada (con al menos un partido), calculados igual que en la app. */
+function top8_(inicio, fin) {
+  const js = leerJugadores_();
+  const ps = leerTabla_('Partidos', 6).filter(m => m.estado === 'ok' && !m.amistoso && String(m.fecha).slice(0, 10) >= inicio && String(m.fecha).slice(0, 10) <= fin)
+    .sort((x, y) => ms_(x.fecha) - ms_(y.fecha));
+  const R = eloS_(ps, Infinity);
+  return Object.keys(R).filter(p => js.some(j => j.id === p && j.activo)).sort((a, b) => R[b] - R[a]).slice(0, 8).map(p => ({ id: p, pts: R[p] }));
+}
+/** El día después del fin de temporada: se guarda la que acaba (con sus trofeos), empieza la siguiente del calendario con todos a 1000
+    y, si era una temporada larga, se convoca el Máster de los 8 primeros. */
 function cierreTemporada_() {
   const cfg = leerConfig_(), hoy = hoyISO_();
   if (!cfg.fin || !/^\d{4}-\d{2}-\d{2}$/.test(cfg.fin) || hoy <= cfg.fin) return false;
-  const pasadas = listaJSON_(cfg.temporadasPasadas);
-  pasadas.push({ nombre: cfg.temporada || 'Temporada', inicio: cfg.inicio, fin: cfg.fin });
-  const d0 = new Date(cfg.inicio + 'T12:00:00'), d1 = new Date(cfg.fin + 'T12:00:00');
-  const dias = Math.max(60, Math.round((d1 - d0) / 864e5));
-  const ini = new Date(d1.getTime() + 864e5), fin = new Date(ini.getTime() + dias * 864e5);
-  const f = x => Utilities.formatDate(x, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-  const nomT = 'Temporada ' + MES[ini.getMonth()] + ' ' + ini.getFullYear() + ' – ' + MES[fin.getMonth()] + ' ' + fin.getFullYear();
+  const vieja = { nombre: cfg.temporada || 'Temporada', inicio: cfg.inicio, fin: cfg.fin };
+  const pasadas = listaJSON_(cfg.temporadasPasadas); pasadas.push(vieja);
+  const d = new Date(cfg.fin + 'T12:00:00'); d.setDate(d.getDate() + 1);
+  const nueva = siguienteTemporada_(Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd'));
   ponerConfig_('temporadasPasadas', JSON.stringify(pasadas));
-  ponerConfig_('inicio', f(ini)); ponerConfig_('fin', f(fin)); ponerConfig_('temporada', nomT);
-  avisar_(leerJugadores_().filter(j => j.activo).map(j => j.id), null, '🏆 Fin de ' + (cfg.temporada || 'temporada'),
-    'Se ha cerrado la temporada: el campeón y los trofeos ya están en la vitrina. Empieza la ' + nomT + ' y todos volvéis a 1000.');
+  ponerConfig_('inicio', nueva.inicio); ponerConfig_('fin', nueva.fin); ponerConfig_('temporada', nueva.nombre);
+  const activos = leerJugadores_().filter(j => j.activo).map(j => j.id);
+  const larga = (new Date(vieja.fin + 'T12:00:00') - new Date(vieja.inicio + 'T12:00:00')) / 864e5 > 90;
+  let top = [];
+  if (larga) {
+    top = top8_(vieja.inicio, vieja.fin);
+    if (top.length >= 4) {
+      const ms = listaJSON_(cfg.masters); ms.push({ temporada: vieja.nombre, fin: vieja.fin, jugadores: top, ganador: [] });
+      ponerConfig_('masters', JSON.stringify(ms));
+      avisar_(top.map(x => x.id), null, '🏆 ¡Estás en el Máster!', 'Has terminado entre los ' + top.length + ' primeros de la ' + vieja.nombre + '. Toca organizar el Máster: mira la app.');
+    } else top = [];
+  }
+  avisar_(activos.filter(p => !top.some(x => x.id === p)), null, '🏆 Fin de ' + vieja.nombre,
+    'Se ha cerrado la temporada: el campeón y los trofeos ya están en la vitrina' + (top.length ? ' y los ' + top.length + ' primeros jugarán el Máster' : '') + '. Empieza «' + nueva.nombre + '» y todos volvéis a 1000.');
   return true;
 }
-
+/** El administrador apunta quién ganó el Máster (uno o dos, si se jugó por parejas). */
+function master_(q, yo) {
+  if (!yo.admin) throw new Error('Lo apunta el administrador');
+  const ms = listaJSON_(leerConfig_().masters), m = ms[+q.i];
+  if (!m) throw new Error('No encuentro ese Máster');
+  const g = (Array.isArray(q.ganador) ? q.ganador : []).filter((x, i, l) => m.jugadores.some(j => j.id === x) && l.indexOf(x) === i).slice(0, 2);
+  m.ganador = g; ponerConfig_('masters', JSON.stringify(ms));
+  if (g.length) avisar_(leerJugadores_().filter(j => j.activo).map(j => j.id), null, '🏆 Campeón del Máster',
+    g.map(id => (leerJugadores_().find(j => j.id === id) || {}).n || id).join(' y ') + ' gana el Máster de la ' + m.temporada + '. ¡Enhorabuena!');
+}
 
 /* ============ PANEL DEL ADMINISTRADOR ============ */
 function nombreValido_(v) {
