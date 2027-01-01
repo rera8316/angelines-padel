@@ -291,6 +291,7 @@ header .logoCab{position:absolute;left:max(16px, env(safe-area-inset-left, 0px))
       <div class="card oculto" id="avisosCard"></div>
       <div class="card oculto" id="pendientesCard"></div>
       <div class="card oculto" id="cuentasCard"></div>
+      <div class="card oculto" id="mvpCard"></div>
       <div class="card">
         <h2>🏆 Clasificación</h2>
         <div id="ranking"></div>
@@ -624,7 +625,7 @@ function calcular(hasta=Infinity){
   const R={}; JUGADORES.forEach(j=>R[j.id]=1000);
   // los amistosos se ven en el historial, pero no cuentan para el ranking, los premios ni los logros (03-12-2026)
   const ms=E.partidos.filter(m=>m.estado==='ok' && !m.amistoso && enTemporada(m) && t(m.fecha)<=hasta).sort((x,y)=>t(x.fecha)-t(y.fecha));
-  const delta={}, esp={}, dp={}, n={}; // esp: probabilidad que tenía la pareja A de ganar, según el ranking de ese momento; dp: lo que movió cada uno
+  const delta={}, esp={}, dp={}, n={}, det={}; // esp: probabilidad que tenía la pareja A de ganar, según el ranking de ese momento; dp: lo que movió cada uno
   for(const m of ms){
     [...m.a,...m.b].forEach(p=>{ if(R[p]==null) R[p]=1000; });
     const ra=(R[m.a[0]]+R[m.a[1]])/2, rb=(R[m.b[0]]+R[m.b[1]])/2;
@@ -635,11 +636,12 @@ function calcular(hasta=Infinity){
     const base = !m.inacabado ? 32*(1+Math.min(dif,8)/16)*(sa-ea)
       : pd==null ? 0 : SIN_TERMINAR*32*(1+Math.min(dif,8)/16)*((pd===0?1:0)-ea); // sin terminar: la mitad para quien iba por delante
     const c={};
+    det[m.id]={ra,rb,ea,dif,pd,base,fi:Object.fromEntries([...m.a,...m.b].map(p=>[p,FIAB(n[p]||0)])),pj:Object.fromEntries([...m.a,...m.b].map(p=>[p,n[p]||0]))};
     m.a.forEach(p=>{ c[p]=Math.round(base*FIAB(n[p]||0)); }); m.b.forEach(p=>{ c[p]=-Math.round(base*FIAB(n[p]||0)); });
     Object.keys(c).forEach(p=>{ R[p]+=c[p]; if(!m.inacabado) n[p]=(n[p]||0)+1; });
     dp[m.id]=c; delta[m.id]=Math.round((c[m.a[0]]+c[m.a[1]])/2);
   }
-  return {R,ms,delta,esp,dp,n};
+  return {R,ms,delta,esp,dp,n,det};
 }
 /** Semanas seguidas (lunes a domingo) con algún partido, amistosos incluidos. Si esta semana aún no ha jugado, la racha sigue viva. */
 function semanasSeguidas(p){
@@ -673,7 +675,7 @@ function adivinos(desde=0, hasta=Infinity){
    el que más mejora, el que más juega y el que más se mezcla. */
 const DIA=864e5;
 // Premios cada mes (David, 03-12-2026; antes, cada 15 días). Se cierran el último día del mes por la noche.
-const TIPOS_MES=['planta','mata','mejora','constancia','social'];
+const TIPOS_MES=['planta','mata','mejora','constancia','social','mvp'];
 const inicioMes = ts => { const d=new Date(ts); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
 const finMes = ts => { const d=new Date(ts); return Math.min(new Date(d.getFullYear(), d.getMonth()+1, 1).getTime(), new Date(TEMPORADA.fin+'T23:59:59').getTime()+1); };
 const nombreMes = ts => new Date(ts).toLocaleDateString('es-ES',{month:'long'});
@@ -706,6 +708,8 @@ function premiosDe(desde, hasta, tipos=TIPOS_MES){ // por defecto, los del mes
   if(quiere('mejora')){ const mj=maximos(sub,1); if(mj.length) out.push({k:'mejora', ico:'📈', tit:'El que más mejora', quien:mj, det:`+${sub[mj[0]]} puntos`}); }
   const cs=quiere('constancia')?maximos(pj,4):[]; if(cs.length) out.push({k:'constancia', ico:'🔁', tit:'Constancia', quien:cs, det:`${pj[cs[0]]} partidos`});
   const so=quiere('social')?maximos(soc,3):[]; if(so.length) out.push({k:'social', ico:'🤝', tit:'El más social', quien:so, det:`Jugó con ${soc[so[0]]} compañeros distintos`});
+  if(quiere('mvp')){ const mv={}; ms.forEach(m=>Object.values(m.mvp||{}).forEach(p=>{ mv[p]=(mv[p]||0)+1; }));
+    const x=maximos(mv,2); if(x.length) out.push({k:'mvp', ico:'⭐', tit:'Jugador del mes', quien:x, det:`${mv[x[0]]} votos como jugador del partido`}); }
   return {premios:out, partidos:ms.length};
 }
 /** Semanas (lunes a domingo) y meses ya terminados de la temporada, con sus premios. */
@@ -950,6 +954,7 @@ function pintarRanking(){
   pintarProximos();
   pintarDisp();
   pintarCuentas();
+  pintarMvpCard();
   pintarInstalar();
   const hace7=Date.now()-7*864e5;
   const {R,ms,delta,n}=calcular(); const ord=orden(R,ms);
@@ -1074,6 +1079,78 @@ document.addEventListener('click',ev=>{
 $('hojaP').addEventListener('click',ev=>{ if(ev.target.id==='hojaP' || ev.target.closest('[data-cerrarP]')) cerrarPartido(); });
 document.addEventListener('keydown',ev=>{ if(ev.key==='Escape' && abiertoP) cerrarPartido(); });
 function cerrarPartido(){ abiertoP=null; $('hojaP').classList.add('oculto'); $('hojaPCaja').innerHTML=''; }
+/* ¿Por qué estos puntos? El cálculo de un partido, paso a paso (01-01-2027) */
+function htmlPorQue(m){
+  const caja=t=>`<details class="porque" style="margin-top:12px"><summary><b>🧮 ¿Por qué estos puntos?</b></summary><div class="sub" style="margin-top:8px;line-height:1.5">${t}</div></details>`;
+  if(m.estado!=='ok') return caja('Este partido está rechazado o pendiente: no cuenta para los puntos.');
+  if(m.amistoso) return caja('Es un amistoso: sale en el historial, pero no mueve puntos.');
+  if(!enTemporada(m)) return caja('Es de otra temporada: no cuenta para la clasificación de ahora.');
+  const C=calcular(), d=C.det[m.id], c=C.dp[m.id]; if(!d) return '';
+  const r1=x=>Math.round(x), pc=x=>Math.round(x*100)+' %', n2=x=>(Math.round(x*100)/100).toLocaleString('es-ES');
+  const A=listaNombres(m.a), B=listaNombres(m.b), fav=d.ea>=.5?A:B;
+  const g=juegos(m), bono=1+Math.min(d.dif,8)/16;
+  let t=`<b>1. Fuerza antes del partido</b> (media de la pareja): ${esc(A)} ${r1(d.ra)} · ${esc(B)} ${r1(d.rb)}.<br>`;
+  t+=`<b>2. Probabilidad de ganar:</b> ${esc(A)} ${pc(d.ea)}, ${esc(B)} ${pc(1-d.ea)}${Math.abs(d.ea-.5)<.005?' (iguales)':` (favoritos: ${esc(fav)})`}.<br>`;
+  if(m.inacabado){
+    if(d.pd==null) return caja(t+`<b>3. Sin terminar e igualados:</b> nadie iba por delante (mismos sets terminados y ningún set a medias a favor de nadie), así que <b>nadie sube ni baja</b>. Si se terminó, corrige el resultado y contará.`);
+    t+=`<b>3. Sin terminar:</b> iba por delante ${esc(d.pd===0?A:B)}, que se lleva la mitad de lo que valdría ganar.<br>`;
+  } else {
+    t+=`<b>3. Diferencia de juegos:</b> ${g[0]}-${g[1]} → ${m.pts?'por puntos, ':''}${n2(d.dif)} ${m.pts?'(puntos ÷ 3)':'juegos'} → extra ×${n2(bono)}.<br>`;
+    t+=`<b>4. En juego:</b> 32 × ${n2(bono)} × ${empate(m)?'(0,5 − probabilidad)':'(1 − probabilidad del ganador)'} = <b>${n2(Math.abs(d.base))}</b> puntos.${Math.abs(d.base)<12?' Pocos, porque ganó el favorito.':Math.abs(d.base)>26?' Muchos, porque ganó el que no era favorito.':''}<br>`;
+  }
+  t+=`<b>${m.inacabado?4:5}. Extra por pocos partidos</b> (×1,6 en los 5 primeros, ×1,3 del 6.º al 10.º) y redondeo:<br>`;
+  t+=[...m.a,...m.b].map(p=>`${esc(nom(p))}: ${n2(Math.abs(d.base))} × ${n2(d.fi[p])} = <b>${c[p]>0?'+':''}${c[p]}</b> <span style="opacity:.7">(llevaba ${d.pj[p]} partido${d.pj[p]===1?'':'s'})</span>`).join('<br>');
+  return caja(t);
+}
+/* ============ JUGADOR DEL PARTIDO y GRÁFICA (01-01-2027) ============ */
+const puedeVotar = (m,p) => !!p && m.estado==='ok' && !m.amistoso && [...m.a,...m.b].includes(p) && Date.now()-t(m.fecha) < 7*DIA;
+function mvpDe(m){ const c={}; Object.values(m.mvp||{}).forEach(p=>{ c[p]=(c[p]||0)+1; }); const mx=Math.max(0,...Object.values(c)); return {c, mx, quien:mx?Object.keys(c).filter(p=>c[p]===mx):[]}; }
+function htmlMvp(m){
+  if(m.estado!=='ok' || m.amistoso) return '';
+  const {c,mx,quien}=mvpDe(m), votos=Object.keys(m.mvp||{}).length, mio=(m.mvp||{})[E.yo];
+  let h=`<div class="card" style="margin:12px 0 0;padding:12px"><h2 style="margin:0 0 4px">⭐ Jugador del partido</h2>`;
+  h+= votos ? `<p class="sub" style="margin:0 0 6px">${quien.length===1?`<b>${esc(nom(quien[0]))}</b>`:`Empate: <b>${esc(listaNombres(quien))}</b>`} · ${mx} de ${votos} voto${votos===1?'':'s'}</p>`
+            : `<p class="sub" style="margin:0 0 6px">Aún no ha votado nadie.</p>`;
+  if(puedeVotar(m,E.yo)){
+    h+=`<p class="sub" style="margin:0 0 6px">${mio?'Tu voto (puedes cambiarlo durante 7 días):':'¿Quién fue el mejor? Votan los cuatro, a uno de los otros tres:'}</p><div class="chips">`
+      + [...m.a,...m.b].filter(p=>p!==E.yo).map(p=>`<button type="button" class="chip ${mio===p?'a':''}" data-mvp="${esc(m.id)}" data-a="${esc(p)}">${esc(nom(p))}${c[p]?` · ${c[p]}`:''}</button>`).join('') + `</div>`;
+  } else if([...m.a,...m.b].includes(E.yo)) h+=`<p class="sub" style="margin:0">La votación dura 7 días desde el partido.</p>`;
+  h+=`<p class="sub" style="margin:6px 0 0;font-size:12px">Quien más votos sume en el mes se lleva el premio ⭐ Jugador del mes.</p></div>`;
+  return h;
+}
+function pintarMvpCard(){
+  const c=$('mvpCard'); if(!c) return;
+  const l=E.yo ? calcular().ms.filter(m=>puedeVotar(m,E.yo) && !(m.mvp||{})[E.yo]).slice(-3).reverse() : [];
+  c.classList.toggle('oculto',!l.length); if(!l.length){ c.innerHTML=''; return; }
+  c.innerHTML=`<h2>⭐ Vota al jugador del partido</h2><p class="sub" style="margin:-4px 0 8px">Elige al mejor de tu${l.length>1?'s':''} último${l.length>1?'s':''} partido${l.length>1?'s':''} (no puedes votarte a ti).</p>`
+    + l.map(m=>`<div style="margin-top:8px"><div class="sub" style="margin-bottom:4px">${esc(new Date(m.fecha).toLocaleDateString('es-ES',{weekday:'short',day:'numeric',month:'short'}))} · ${esc(listaNombres(m.a))} – ${esc(listaNombres(m.b))} · ${esc(marcador(m))}</div><div class="chips">`
+      + [...m.a,...m.b].filter(p=>p!==E.yo).map(p=>`<button type="button" class="chip" data-mvp="${esc(m.id)}" data-a="${esc(p)}">${esc(nom(p))}</button>`).join('')+`</div></div>`).join('');
+}
+document.addEventListener('click',ev=>{
+  const b=ev.target.closest('[data-mvp]'); if(!b || !E.yo) return;
+  const m=E.partidos.find(x=>x.id===b.dataset.mvp), a=b.dataset.a; if(!m || (m.mvp||{})[E.yo]===a) return;
+  b.disabled=true;
+  enviar({accion:'votarMvp',id:m.id,a,por:E.yo}, ()=>{ m.mvp=Object.assign({},m.mvp,{[E.yo]:a}); }, `⭐ Votado: ${nom(a)}`, true)
+    .then(()=>{ if(abiertoP===m.id) abrirPartido(m.id); });
+});
+function graficaPuntos(p, mis, dp){
+  if(!mis.length) return '';
+  const serie=[1000], cambios=[]; mis.forEach(m=>{ const c=(dp[m.id]||{})[p]||0; cambios.push(c); serie.push(serie[serie.length-1]+c); });
+  const W=340, H=180, L=40, Rm=10, T=12, B=26, mn=Math.min(...serie), mx=Math.max(...serie), pad=Math.max(10,(mx-mn)*.12), lo=mn-pad, hi=mx+pad;
+  const x=i=>L+i*(W-L-Rm)/Math.max(1,serie.length-1), y=v=>T+(hi-v)*(H-T-B)/(hi-lo);
+  const f=d=>new Date(d).toLocaleDateString('es-ES',{day:'numeric',month:'short'}).replace('.','');
+  const ticks=[...new Set([Math.round(mx),1000,Math.round(mn)])].filter(v=>v>=lo && v<=hi);
+  let g=ticks.map(v=>`<line x1="${L}" x2="${W-Rm}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="var(--linea)" ${v===1000?'stroke-dasharray="4 3"':''}/><text x="${L-6}" y="${(y(v)+4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--gris)">${v}</text>`).join('');
+  g+=`<polyline points="${serie.map((v,i)=>x(i).toFixed(1)+','+y(v).toFixed(1)).join(' ')}" fill="none" stroke="var(--bola)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+  g+=`<circle cx="${x(0)}" cy="${y(1000).toFixed(1)}" r="3.5" fill="var(--gris)"/>`;
+  g+=mis.map((m,i)=>{ const c=cambios[i]; return `<circle cx="${x(i+1).toFixed(1)}" cy="${y(serie[i+1]).toFixed(1)}" r="6" fill="${c>0?'#2e8b57':c<0?'var(--rojo)':'var(--gris)'}" stroke="#fff" stroke-width="1.5" data-partido="${esc(m.id)}" style="cursor:pointer"><title>${esc(f(m.fecha))} · ${esc(marcador(m))} · ${c>0?'+':''}${c}</title></circle>`; }).join('');
+  g+=`<text x="${L}" y="${H-6}" font-size="11" fill="var(--gris)">Inicio</text><text x="${W-Rm}" y="${H-6}" font-size="11" fill="var(--gris)" text-anchor="end">${esc(f(mis[mis.length-1].fecha))}</text>`;
+  const mej=Math.max(...cambios), peo=Math.min(...cambios), u=serie[serie.length-1];
+  return `<div class="card"><h2>📈 Tus puntos en la temporada</h2>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="Evolución de los puntos: de 1000 a ${u}">${g}</svg>
+    <p class="sub" style="margin:4px 0 0;text-align:center">Empezó en 1000 · ahora <b>${u}</b> (${u>=1000?'+':''}${u-1000}) · máximo ${mx}${mej>0?` · mejor partido +${mej}`:''}${peo<0?` · peor ${peo}`:''}</p>
+    <p class="sub" style="margin:2px 0 0;text-align:center;font-size:12px">🟢 ganó puntos · 🔴 perdió · toca un punto para ver el partido</p></div>`;
+}
 function abrirPartido(id){
   const m=E.partidos.find(x=>x.id===id); if(!m) return; abiertoP=id;
   const puede=puedeCronica(m,E.yo), jugo=[...m.a,...m.b].includes(E.yo);
@@ -1081,6 +1158,7 @@ function abrirPartido(id){
   if(m.foto) h+=`<div id="fotoPBox"><p class="sub">Cargando la foto…</p></div>`;
   if(m.cronica) h+=`<p class="txtCron">${esc(m.cronica)}</p><p class="sub">Lo cuenta ${esc(nom(m.cronica_por))}</p>`;
   if(!m.cronica && !m.foto) h+=`<p class="sub" style="margin-top:8px">Todavía nadie ha contado cómo fue.</p>`;
+  h+=htmlMvp(m)+htmlPorQue(m);
   if(puede){
     h+=`<h2 style="margin-top:14px">${m.cronica?'✏️ Cambiar la crónica':'✍️ Contar cómo fue'}</h2>
       <textarea id="txtP" maxlength="280" placeholder="Lo que pasó: el punto del partido, la remontada, quién rompió la pala…">${esc(m.cronica||'')}</textarea>
@@ -2890,12 +2968,7 @@ function pintarFicha(){
     bestia&&bestia[1].g<bestia[1].t ? item('😈','Bestia negra: '+esc(nom(bestia[0])), `Le ha ganado ${bestia[1].t-bestia[1].g} de ${bestia[1].t}`) : '',
     victima&&victima!==bestia&&victima[1].g>0 ? item('😎','Víctima favorita: '+esc(nom(victima[0])), `Le ha ganado ${victima[1].g} de ${victima[1].t}`) : ''
   ].join('');
-  // evolución de los puntos
-  let evol='';
-  if(serie.length>2){ const W=320,H=70, mn=Math.min(...serie)-5, mx=Math.max(...serie)+5, x=i=>8+i*(W-16)/(serie.length-1), y=v=>H-6-(v-mn)*(H-12)/(mx-mn);
-    const pts=serie.map((v,i)=>`${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' '), u=serie.length-1;
-    evol=`<svg class="evol" viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolución de los puntos: de 1000 a ${serie[u]}"><line x1="8" x2="${W-8}" y1="${y(1000).toFixed(1)}" y2="${y(1000).toFixed(1)}" stroke="var(--linea)" stroke-dasharray="3 3"/><polyline points="${pts}" fill="none" stroke="var(--verde2)" stroke-width="2.5" stroke-linejoin="round"/><circle cx="${x(u).toFixed(1)}" cy="${y(serie[u]).toFixed(1)}" r="4" fill="var(--verde)"/></svg>
-      <p class="sub" style="margin:2px 0 0;text-align:center">Empezó en 1000 · ahora ${serie[u]} · máximo ${Math.max(...serie)}</p>`; }
+  const evol=graficaPuntos(p, mis, dp);
   const trofeos=titulosDe(p).map(x=>`<div class="sub" style="font-size:14px;margin:3px 0">${x.ico} ${esc(x.txt)}</div>`).join('')
     + historialTodo().flatMap(h=>h.premios.filter(x=>x.quien.includes(p)).map(x=>`<div class="sub" style="font-size:14px;margin:3px 0">${x.ico} ${esc(x.tit)} · ${esc(h.nombre)}</div>`)).join('');
   const ult=E.partidos.filter(m=>m.estado==='ok' && enTemporada(m) && [...m.a,...m.b].includes(p)).sort((x,y)=>t(y.fecha)-t(x.fecha)).slice(0,5).map(m=>htmlPartido(m,delta[m.id])).join('');
@@ -2924,7 +2997,8 @@ function pintarFicha(){
     <div class="card"><h2>📊 Esta temporada</h2><div class="stats">
       ${est(S.pj,'partidos')}${est(S.pg,'ganados')}${est(per,'perdidos')}${est(S.pj?Math.round(S.pg/S.pj*100)+'%':'–','victorias')}
       ${est(sf+'-'+sc,'sets')}${est(jf+'-'+jc,'juegos')}${est(S.racha>0?'🔥'+S.racha:S.racha<0?'🥶'+(-S.racha):'–','racha')}${est(mejor||'–','mejor racha')}${est(SEM.ahora||'–','semanas seguidas')}${est(SEM.max||'–','récord de semanas')}
-    </div>${emp?`<p class="sub" style="margin:8px 0 0">${emp} empate${emp>1?'s':''} o sin terminar.</p>`:''}${evol}</div>
+    </div>${emp?`<p class="sub" style="margin:8px 0 0">${emp} empate${emp>1?'s':''} o sin terminar.</p>`:''}</div>
+    ${evol}
     ${duelo}
     ${piques?`<div class="card"><h2>🔥 Piques</h2>${piques}</div>`:''}
     <div class="card"><h2>🏆 Trofeos y títulos</h2>${trofeos||'<p class="sub">Todavía ninguno. Los premios se reparten cada mes y los títulos salen de los torneos y americanos.</p>'}</div>
@@ -2953,7 +3027,7 @@ function pintarFicha(){
 const FB_V='13.4.0';
 // La configuración de Firebase la da la hoja (Apps Script › Propiedades del script: FB_WEB y FB_VAPID); aquí no va ninguna clave.
 const fbWeb=()=>(E.fbWeb&&E.fbWeb.cfg&&E.fbWeb.vapid)?E.fbWeb:null;
-const AVISOS_TXT={completo:'🎾 Se completa un partido tuyo', hueco:'🙋 Hay un hueco en un partido', reto:'⚔️ Te retan o contestan tu reto', duda:'🤔 Ponen en duda o cambian un resultado tuyo', espera:'🕐 Entras desde la lista de espera', recordatorio:'⏰ Recordatorio 2 horas antes de jugar', resultado:'✍️ Recordatorio para apuntar el resultado'};
+const AVISOS_TXT={completo:'🎾 Se completa un partido tuyo', hueco:'🙋 Hay un hueco en un partido', reto:'⚔️ Te retan o contestan tu reto', duda:'🤔 Ponen en duda o cambian un resultado tuyo', espera:'🕐 Entras desde la lista de espera', recordatorio:'⏰ Recordatorio 2 horas antes de jugar', resultado:'✍️ Recordatorio para apuntar el resultado', resumen:'📬 El resumen del lunes'};
 const avisosDisponibles=()=>!DEMO && !!E.yo && !!fbWeb() && Array.isArray(E.avisosPiloto) && (!E.avisosPiloto.length || E.avisosPiloto.includes(E.yo));
 const esIOS=()=>/iPhone|iPad|iPod/.test(navigator.userAgent||'') || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
 const enInicio=()=>(typeof matchMedia==='function' && matchMedia('(display-mode: standalone)').matches) || navigator.standalone===true;

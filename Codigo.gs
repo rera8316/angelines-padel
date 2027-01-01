@@ -221,7 +221,9 @@ const ACCIONES = {
   gastoPista: gastoPista_,
   saldarPista: saldarPista_,
   borrarGasto: borrarGasto_,
-  admin: admin_
+  admin: admin_,
+  votarMvp: votarMvp_,
+  resumenPrueba: (q, yo) => { if (!yo.admin) throw new Error('Solo el administrador'); return { soloEsto: { texto: resumenSemanal_(yo.id) } }; }
 };
 
 const ahora_ = () => new Date().toISOString();
@@ -948,6 +950,11 @@ function tareaRecordatorios() {
       }
     });
     if (cambia) guardarProximos_(pr);
+    const tz = Session.getScriptTimeZone(), ya = new Date();
+    if (Utilities.formatDate(ya, tz, 'u') === '1' && +Utilities.formatDate(ya, tz, 'HH') >= 10 && leerConfig_().resumenLunes !== hoyISO_()) {
+      ponerConfig_('resumenLunes', hoyISO_());
+      try { resumenSemanal_(); } catch (e) { console.error('resumen', e); }
+    }
   } finally { l.releaseLock(); }
 }
 function tareaNocturna() {
@@ -1074,4 +1081,75 @@ function calendario_(pa) {
   lin.push('END:VCALENDAR');
   const plegar = l => { const c = Array.from(l), out = []; for (let i = 0; i < c.length; i += 60) out.push((i ? ' ' : '') + c.slice(i, i + 60).join('')); return out.join('\r\n'); };
   return ContentService.createTextOutput(lin.map(plegar).join('\r\n') + '\r\n').setMimeType(ContentService.MimeType.ICAL);
+}
+
+
+/* ============ JUGADOR DEL PARTIDO ============
+   Los cuatro que jugaron votan (durante 7 días) a uno de los otros tres. */
+function votarMvp_(q, yo) {
+  const { ps, m } = buscarPartido_(q.id);
+  if (m.estado !== 'ok' || m.amistoso) throw new Error('En este partido no se vota');
+  const cu = cuatro_(m);
+  if (!cu.includes(yo.id)) throw new Error('Votan los cuatro que jugaron');
+  if (Date.now() - ms_(m.fecha) > 7 * 864e5) throw new Error('Ya pasó la semana para votar');
+  const a = String(q.a || '');
+  if (!cu.includes(a) || a === yo.id) throw new Error('Vota a uno de los otros tres');
+  m.mvp = m.mvp || {}; m.mvp[yo.id] = a;
+  guardarPartidos_(ps);
+}
+
+/* ============ RESUMEN DEL LUNES ============
+   Lunes desde las 10:00 (lo lanza la tarea de cada 15 minutos): aviso a todos con la semana pasada y lo que viene.
+   Los puntos se calculan igual que en la app. */
+function juegosS_(m) { if (m.pts) return m.pts; let a = 0, b = 0; (m.sets || []).forEach(x => { a += x[0]; b += x[1]; }); return [a, b]; }
+function ganadorS_(m) {
+  if (m.pts) return m.pts[0] >= m.pts[1] ? 0 : 1;
+  let a = 0, b = 0; (m.sets || []).forEach(x => { if (x[0] > x[1]) a++; else if (x[1] > x[0]) b++; });
+  if (a !== b) return a > b ? 0 : 1; const g = juegosS_(m); return g[0] >= g[1] ? 0 : 1;
+}
+function porDelanteS_(m) {
+  const acab = x => { const a = Math.max(x[0], x[1]), b = Math.min(x[0], x[1]); return (a === 6 && b <= 4) || (a === 7 && (b === 5 || b === 6)); };
+  if (m.pts || !(m.sets || []).length) return null;
+  const ac = m.sets.filter(acab), a = ac.filter(x => x[0] > x[1]).length, b = ac.length - a;
+  if (a !== b) return a > b ? 0 : 1;
+  const u = m.sets[m.sets.length - 1]; if (acab(u) || u[0] === u[1]) return null;
+  return u[0] > u[1] ? 0 : 1;
+}
+function eloS_(ps, hasta) {
+  const R = {}, n = {}, fi = k => k < 5 ? 1.6 : k < 10 ? 1.3 : 1;
+  ps.filter(m => ms_(m.fecha) < hasta).forEach(m => {
+    m.a.concat(m.b).forEach(p => { if (R[p] == null) R[p] = 1000; });
+    const ra = (R[m.a[0]] + R[m.a[1]]) / 2, rb = (R[m.b[0]] + R[m.b[1]]) / 2, ea = 1 / (1 + Math.pow(10, (rb - ra) / 400));
+    const g = juegosS_(m); let dif = Math.abs(g[0] - g[1]); if (m.pts) dif = dif / 3;
+    const emp = (!!m.pts && m.pts[0] === m.pts[1]) || !!m.inacabado, sa = emp ? .5 : (ganadorS_(m) === 0 ? 1 : 0);
+    const pd = m.inacabado ? porDelanteS_(m) : null, k = 32 * (1 + Math.min(dif, 8) / 16);
+    const base = !m.inacabado ? k * (sa - ea) : pd == null ? 0 : .5 * k * ((pd === 0 ? 1 : 0) - ea);
+    const c = {}; m.a.forEach(p => c[p] = Math.round(base * fi(n[p] || 0))); m.b.forEach(p => c[p] = -Math.round(base * fi(n[p] || 0)));
+    Object.keys(c).forEach(p => { R[p] += c[p]; if (!m.inacabado) n[p] = (n[p] || 0) + 1; });
+  });
+  return R;
+}
+function resumenSemanal_(soloA) {
+  const cfg = leerConfig_(), js = leerJugadores_(), nom = id => (js.find(j => j.id === id) || {}).n || id;
+  const fin = new Date(hoyISO_() + 'T00:00:00').getTime() - ((+Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'u') - 1) * 864e5), ini = fin - 7 * 864e5;
+  const ps = leerTabla_('Partidos', 6).filter(m => m.estado === 'ok' && !m.amistoso && String(m.fecha).slice(0, 10) >= String(cfg.inicio) && String(m.fecha).slice(0, 10) <= String(cfg.fin))
+    .sort((x, y) => ms_(x.fecha) - ms_(y.fecha));
+  const sem = ps.filter(m => ms_(m.fecha) >= ini && ms_(m.fecha) < fin);
+  const R0 = eloS_(ps, ini), R1 = eloS_(ps, fin), partes = [];
+  if (sem.length) {
+    const jug = {}; sem.forEach(m => cuatro_(m).forEach(p => { if (!/^inv/.test(p)) jug[p] = 1; }));
+    const sube = Object.keys(jug).map(p => [p, (R1[p] || 1000) - (R0[p] == null ? 1000 : R0[p])]).sort((a, b) => b[1] - a[1])[0];
+    const lider = Object.keys(R1).filter(p => js.some(j => j.id === p)).sort((a, b) => R1[b] - R1[a])[0];
+    partes.push(`${sem.length} partido${sem.length === 1 ? '' : 's'} la semana pasada.`);
+    if (sube && sube[1] > 0) partes.push(`📈 El que más sube: ${nom(sube[0])} (+${sube[1]}).`);
+    if (lider) partes.push(`👑 Líder: ${nom(lider)} (${R1[lider]}).`);
+  } else partes.push('La semana pasada no hubo partidos.');
+  const prox = leerTabla_('Proximos', 4).filter(p => p.estado !== 'borrado' && p.estado !== 'jugado' && ms_(p.cuando) >= Date.now() && ms_(p.cuando) < fin + 7 * 864e5);
+  if (prox.length) {
+    const huecos = prox.filter(p => p.tipo === 'partido' && (p.jugadores || []).length < 4).length;
+    partes.push(`Esta semana: ${prox.length} convocatoria${prox.length === 1 ? '' : 's'}${huecos ? ` (a ${huecos} le${huecos === 1 ? '' : 's'} faltan jugadores)` : ''}.`);
+  } else partes.push('Esta semana aún no hay nada organizado. ¿Quién se anima? 🎾');
+  const texto = partes.join(' ');
+  avisar_(soloA ? [soloA] : js.filter(j => j.activo).map(j => j.id), 'resumen', '📬 El resumen del lunes', texto);
+  return texto;
 }
